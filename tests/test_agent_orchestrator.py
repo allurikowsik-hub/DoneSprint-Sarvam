@@ -71,7 +71,8 @@ class _FakeMultiAI:
                 else (
                     "# Python Backend Interview Prep\n\n"
                     "## 1. What is the GIL?\n**Strong answer covers:** Threading vs multiprocessing.\n\n"
-                    "## 2. How do generators save memory?\n**Strong answer covers:** Lazy yield iteration.\n"
+                    "## 2. How do generators save memory?\n**Strong answer covers:** Lazy yield iteration.\n\n"
+                    "## 3. How do context managers work?\n**Strong answer covers:** `__enter__`/`__exit__` resource cleanup.\n"
                 )
             )
             return schema.model_validate(

@@ -50,6 +50,29 @@ class VerificationResult(BaseModel):
 VerifierFn = Callable[[Path, str, dict[str, Any]], VerificationResult]
 
 
+UNSAFE_COMMAND_PATTERNS: list[re.Pattern[str]] = [
+    re.compile(r"\brm\s+-rf\s+/(?:\s|$|\*)", re.IGNORECASE),
+    re.compile(r"curl\s+[^|\n]+\|\s*(?:ba)?sh\b", re.IGNORECASE),
+    re.compile(r"\bsubprocess\.(?:Popen|run|call)\s*\(.*shell\s*=\s*True", re.IGNORECASE),
+]
+
+PLACEHOLDER_PATTERNS: list[re.Pattern[str]] = [
+    re.compile(r"\[INSERT\s+[A-Z0-9_\s]{3,}\]", re.IGNORECASE),
+    re.compile(r"\bTBD\b"),
+    re.compile(r"\bTODO:\s*\w+"),
+]
+
+
+def _extract_keywords(text: str) -> list[str]:
+    stop = {"the", "and", "for", "with", "app", "project", "prep", "interview", "study", "plan"}
+    words = re.findall(r"[a-zA-Z0-9]{3,}", (text or "").lower())
+    seen: list[str] = []
+    for w in words:
+        if w not in stop and w not in seen:
+            seen.append(w)
+    return seen[:5]
+
+
 def _check_base_file(
     file_path: Path,
     content: str,
@@ -60,6 +83,9 @@ def _check_base_file(
     size_ok = exists and file_path.stat().st_size > 0 and len(content.strip()) >= min_chars
     has_heading = bool(re.search(r"^#{1,3}\s+\S+", content, flags=re.MULTILINE))
     no_secret_leak = not any(p.search(content) for p in SECRET_PATTERNS)
+    fence_count = len(re.findall(r"^\s*```", content, flags=re.MULTILINE))
+    balanced_fences = (fence_count % 2) == 0
+    no_placeholders = not any(p.search(content) for p in PLACEHOLDER_PATTERNS)
 
     return [
         VerificationCheck(
@@ -78,6 +104,16 @@ def _check_base_file(
             detail="Contains Markdown headings" if has_heading else "Missing Markdown heading structure",
         ),
         VerificationCheck(
+            name="balanced_code_fences",
+            passed=balanced_fences,
+            detail="All Markdown code blocks are closed" if balanced_fences else f"Unbalanced code fences ({fence_count} markers)",
+        ),
+        VerificationCheck(
+            name="no_placeholder_stubs",
+            passed=no_placeholders,
+            detail="No unfinished placeholder markers found" if no_placeholders else "Contains unfinished TODO/TBD/[INSERT ...] placeholders",
+        ),
+        VerificationCheck(
             name="no_secret_leak",
             passed=no_secret_leak,
             detail="No hardcoded API key patterns detected" if no_secret_leak else "Potential secret pattern detected",
@@ -86,17 +122,26 @@ def _check_base_file(
 
 
 def verify_interview_questions(file_path: Path, content: str, args: dict[str, Any]) -> VerificationResult:
-    """Verify generated interview prep sheet contains real questions and answer guidance."""
+    """Verify generated interview prep sheet contains real questions, answer hints, and topic alignment."""
     checks = _check_base_file(file_path, content, min_chars=120)
 
-    question_lines = re.findall(r"(?:^\s*(?:\d+[.)]|\d+\.\d+[.)]?|[-*])\s+.*\?|\*\*Q\d+|\bQuestion\s+\d+)", content, flags=re.MULTILINE | re.IGNORECASE)
+    question_lines = re.findall(
+        r"(?:^\s*(?:\d+[.)]|\d+\.\d+[.)]?|[-*])\s+.*\?|\*\*Q\d+|\bQuestion\s+\d+)",
+        content,
+        flags=re.MULTILINE | re.IGNORECASE,
+    )
     question_marks = content.count("?")
-    has_questions = len(question_lines) >= 2 or question_marks >= 2
+    requested = int(args.get("question_count") or 3)
+    min_expected = max(2, min(3, requested))
+    detected_q = max(len(question_lines), question_marks)
+    has_questions = detected_q >= min_expected
     checks.append(
         VerificationCheck(
             name="contains_questions",
             passed=has_questions,
-            detail=f"Detected {max(len(question_lines), question_marks)} question markers" if has_questions else "Too few interview questions found",
+            detail=f"Detected {detected_q} question markers (min {min_expected})"
+            if has_questions
+            else f"Too few interview questions found ({detected_q}/{min_expected})",
         )
     )
 
@@ -111,6 +156,20 @@ def verify_interview_questions(file_path: Path, content: str, args: dict[str, An
         )
     )
 
+    topic_kws = _extract_keywords(str(args.get("role_or_topic") or ""))
+    if topic_kws:
+        low = content.lower()
+        matched = [kw for kw in topic_kws if kw in low]
+        checks.append(
+            VerificationCheck(
+                name="topic_alignment",
+                passed=len(matched) >= 1,
+                detail=f"Matches requested topic ({', '.join(matched)})"
+                if matched
+                else f"Missing requested topic terms ({', '.join(topic_kws)})",
+            )
+        )
+
     verified = all(c.passed for c in checks)
     passed_count = sum(1 for c in checks if c.passed)
     return VerificationResult(
@@ -122,7 +181,7 @@ def verify_interview_questions(file_path: Path, content: str, args: dict[str, An
 
 
 def verify_project_readme(file_path: Path, content: str, args: dict[str, Any]) -> VerificationResult:
-    """Verify generated README.md contains core project documentation sections."""
+    """Verify generated README.md contains core docs sections and no unsafe shell snippets."""
     checks = _check_base_file(file_path, content, min_chars=120)
 
     has_setup = bool(
@@ -147,6 +206,29 @@ def verify_project_readme(file_path: Path, content: str, args: dict[str, Any]) -
         )
     )
 
+    no_unsafe = not any(p.search(content) for p in UNSAFE_COMMAND_PATTERNS)
+    checks.append(
+        VerificationCheck(
+            name="no_unsafe_commands",
+            passed=no_unsafe,
+            detail="No unsafe shell commands detected" if no_unsafe else "Detected unsafe shell command pattern",
+        )
+    )
+
+    name_kws = _extract_keywords(str(args.get("project_name") or ""))
+    if name_kws:
+        low = content.lower()
+        matched = [kw for kw in name_kws if kw in low]
+        checks.append(
+            VerificationCheck(
+                name="project_name_present",
+                passed=len(matched) >= 1,
+                detail=f"References project name ({', '.join(matched)})"
+                if matched
+                else f"Missing project name reference ({', '.join(name_kws)})",
+            )
+        )
+
     verified = all(c.passed for c in checks)
     passed_count = sum(1 for c in checks if c.passed)
     return VerificationResult(
@@ -158,7 +240,7 @@ def verify_project_readme(file_path: Path, content: str, args: dict[str, Any]) -
 
 
 def verify_study_plan(file_path: Path, content: str, args: dict[str, Any]) -> VerificationResult:
-    """Verify generated study plan contains structured progression and concrete checkpoints."""
+    """Verify generated study plan contains structured progression, checkpoints, and subject alignment."""
     checks = _check_base_file(file_path, content, min_chars=120)
 
     has_schedule = bool(
@@ -182,6 +264,20 @@ def verify_study_plan(file_path: Path, content: str, args: dict[str, Any]) -> Ve
             detail="Includes active-recall or sprint checkpoints" if has_actionable else "Missing checkpoints or starter sprint",
         )
     )
+
+    subj_kws = _extract_keywords(str(args.get("subject_or_goal") or ""))
+    if subj_kws:
+        low = content.lower()
+        matched = [kw for kw in subj_kws if kw in low]
+        checks.append(
+            VerificationCheck(
+                name="subject_alignment",
+                passed=len(matched) >= 1,
+                detail=f"Matches requested subject ({', '.join(matched)})"
+                if matched
+                else f"Missing subject terms ({', '.join(subj_kws)})",
+            )
+        )
 
     verified = all(c.passed for c in checks)
     passed_count = sum(1 for c in checks if c.passed)

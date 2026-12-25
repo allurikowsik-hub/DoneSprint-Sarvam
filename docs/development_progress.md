@@ -43,6 +43,6 @@
 | --- | --- | --- | --- |
 | Milestone 5 | Agent Orchestration | Done | `services/tool_registry.py`, `services/agent_orchestrator.py`, `prompts/agent_planner.txt`, Multi-Step Agent Plan UI tab, 10 unit tests |
 | Milestone 6 | Persistent Memory & Sprint History | Done | `agent_plans`, `agent_plan_steps`, `agent_approvals` tables, approval audit log, deterministic memory retrieval (`HistoryService.retrieve_relevant_context` / `format_context_for_prompt`), Previous Agent Executions UI section, 37/37 tests passing |
-| Milestone 7 | Productivity Intelligence | Pending | Next milestone (not started yet) |
-| Milestone 8 | Agent Reliability & Accountability | Pending | Deferred until after Milestone 7 |
-| Milestone 9 | Final Integration, Deployment & Demo | Pending | Deferred until after Milestone 8 |
+| Milestone 7 | Productivity Intelligence | Done | `completed_vs_abandoned`, `time_accuracy` (planned vs actual), `success_patterns` (by blocker & AI vs manual), `agent_plan_summary`, grouped Plotly chart, grounded AI insights payload, `tests/test_insights_service.py` |
+| Milestone 8 | Agent Reliability & Accountability | Done | `agent_execution_logs` table, hardened verifiers (code fences, placeholders, unsafe commands, topic alignment), bounded transient retries, SHA-256 duplicate-execution guard, `retry_step` & `cancel_plan`, `summarize_incomplete_steps`, enhanced coach pacing/context, estimated INR token cost, `tests/test_reliability_and_accountability.py` |
+| Milestone 9 | Final Integration, Deployment & Demo | Done | Full docs updated (`README.md`, `docs/architecture.md`), zero `st.chat_input` conflicts verified, 44/44 unit tests passing, clean commit & push to `DoneSprint-Sarvam` `main` |

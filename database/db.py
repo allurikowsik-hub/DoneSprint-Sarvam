@@ -146,13 +146,21 @@ class Database:
             ORDER BY calls DESC
             """
         )
+        prompt_tokens = int(totals.get("prompt_tokens", 0))
+        completion_tokens = int(totals.get("completion_tokens", 0))
+        # Published Sarvam 105B introductory rates: ₹10/1M input, ₹25/1M output
+        estimated_cost_inr = round(
+            (prompt_tokens / 1_000_000.0) * 10.0 + (completion_tokens / 1_000_000.0) * 25.0,
+            4,
+        )
         return {
             "total_calls": int(totals.get("total_calls", 0)),
             "successful_calls": int(totals.get("successful_calls", 0)),
             "failed_calls": int(totals.get("failed_calls", 0)),
-            "prompt_tokens": int(totals.get("prompt_tokens", 0)),
-            "completion_tokens": int(totals.get("completion_tokens", 0)),
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
             "total_tokens": int(totals.get("total_tokens", 0)),
+            "estimated_cost_inr": estimated_cost_inr,
             "avg_latency_ms": round(float(totals.get("avg_latency_ms", 0.0)), 1),
             "by_feature": by_feature,
         }

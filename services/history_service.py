@@ -420,7 +420,53 @@ class HistoryService:
             "SELECT * FROM agent_approvals WHERE plan_id = ? ORDER BY id ASC",
             (plan_id,),
         )
+        exec_logs = self.list_execution_logs(plan_id, limit=100)
+        plan["execution_logs"] = exec_logs
         return plan
+
+    def log_execution_event(
+        self,
+        plan_id: str,
+        event_type: str,
+        status: str,
+        message: str,
+        *,
+        step_id: Optional[str] = None,
+        attempt: int = 1,
+        metadata: Optional[dict[str, Any]] = None,
+    ) -> int:
+        """Persist a structured execution event for transparency, debugging, and retries."""
+        import json
+
+        return self.db.execute(
+            """
+            INSERT INTO agent_execution_logs (
+                plan_id, step_id, event_type, status, attempt, message, metadata_json, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                plan_id,
+                step_id,
+                event_type.strip(),
+                status.strip(),
+                max(1, int(attempt)),
+                message.strip()[:800],
+                json.dumps(metadata or {}),
+                utc_now_iso(),
+            ),
+        )
+
+    def list_execution_logs(self, plan_id: str, limit: int = 60) -> list[dict[str, Any]]:
+        import json
+
+        rows = self.db.fetch_all(
+            "SELECT * FROM agent_execution_logs WHERE plan_id = ? ORDER BY id ASC LIMIT ?",
+            (plan_id, int(limit)),
+        )
+        for row in rows:
+            row["metadata"] = json.loads(row.get("metadata_json") or "{}")
+        return rows
 
     def delete_agent_plan(self, plan_id: str) -> bool:
         existing = self.db.fetch_one("SELECT plan_id FROM agent_plans WHERE plan_id = ?", (plan_id,))

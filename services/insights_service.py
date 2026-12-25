@@ -19,6 +19,7 @@ from services.sarvam_client import SarvamClientService, get_sarvam_client, load_
 
 MIN_SPRINTS_FOR_INSIGHTS = 3
 MIN_SPRINTS_FOR_TIME_BUCKETS = 4
+ABANDONED_THRESHOLD_HOURS = 2.0
 
 
 def _hour_to_period(hour: int) -> str:
@@ -50,52 +51,204 @@ class InsightsService:
     def ai(self) -> SarvamClientService:
         return self._ai if self._ai is not None else get_sarvam_client()
 
-    def compute_local_metrics(self) -> dict[str, Any]:
-        """Aggregate real execution patterns from stored sprint history and analyses."""
+    def compute_local_metrics(self, now_dt: Optional[datetime] = None) -> dict[str, Any]:
+        """Aggregate real execution patterns from stored sprint history, analyses, and agent plans."""
+        from datetime import timezone
+
+        now = now_dt if now_dt is not None else datetime.now(timezone.utc)
         history = HistoryService(db=self.db)
         stats = history.get_statistics()
-        sprints = self.db.fetch_all(
-            """
-            SELECT * FROM sprints
-            WHERE status IN ('completed', 'partial', 'interrupted')
-            ORDER BY start_time ASC
-            """
-        )
+
+        all_sprints = self.db.fetch_all("SELECT * FROM sprints ORDER BY start_time ASC")
+        sprints = [s for s in all_sprints if s["status"] in ("completed", "partial", "interrupted")]
         analyses = self.db.fetch_all("SELECT detected_blocker, raw_task FROM task_analyses")
 
-        blocker_counter: Counter[str] = Counter()
-        for s in sprints:
-            blocker_counter[s.get("detected_blocker") or "Unknown or other"] += 1
-        for a in analyses:
-            blocker_counter[a.get("detected_blocker") or "Unknown or other"] += 1
+        # ── 1. Completed vs. Abandoned / Unfinished tracking ──
+        abandoned_count = 0
+        active_in_progress = 0
+        for s in all_sprints:
+            if s["status"] in ("in_progress", "paused"):
+                try:
+                    dt = datetime.fromisoformat(str(s["start_time"]).replace("Z", "+00:00"))
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    age_hours = (now - dt).total_seconds() / 3600.0
+                    if age_hours >= ABANDONED_THRESHOLD_HOURS:
+                        abandoned_count += 1
+                    else:
+                        active_in_progress += 1
+                except Exception:
+                    abandoned_count += 1
 
-        # Repeated / frequently postponed tasks (tasks with partial/interrupted outcomes >= 2 or appearing >= 2 times)
+        total_attempted = len(sprints) + abandoned_count
+        completed_vs_abandoned = {
+            "completed": stats["completed_sprints"],
+            "partial": stats["partial_sprints"],
+            "interrupted": stats["interrupted_sprints"],
+            "abandoned_stale": abandoned_count,
+            "active_recent": active_in_progress,
+            "total_attempted": total_attempted,
+            "abandonment_rate": round((abandoned_count / total_attempted) * 100.0, 1) if total_attempted > 0 else 0.0,
+            "completed_share_pct": round((stats["completed_sprints"] / total_attempted) * 100.0, 1) if total_attempted > 0 else 0.0,
+        }
+
+        # ── 2. Blocker counts, postponed tasks, periods, & time accuracy ──
+        blocker_counter: Counter[str] = Counter()
+        blocker_outcomes: dict[str, dict[str, int]] = defaultdict(lambda: {"total": 0, "completed": 0, "incomplete": 0})
+        source_outcomes: dict[str, dict[str, int]] = defaultdict(lambda: {"total": 0, "completed": 0})
         task_counts: Counter[str] = Counter()
         postponed_counts: Counter[str] = Counter()
         interruption_outcomes: Counter[str] = Counter()
         period_stats: dict[str, dict[str, int]] = defaultdict(lambda: {"total": 0, "completed": 0})
 
+        time_series: list[dict[str, Any]] = []
+        planned_mins_all: list[float] = []
+        actual_mins_all: list[float] = []
+        variances_all: list[float] = []
+        utilizations_all: list[float] = []
+        early_finish_sprints = 0
+        overtime_sprints = 0
+
+        completed_step_rates: list[float] = []
+        incomplete_step_rates: list[float] = []
+
         for s in sprints:
+            blocker = s.get("detected_blocker") or "Unknown or other"
+            source = (s.get("source") or "ai").lower()
+            blocker_counter[blocker] += 1
+            blocker_outcomes[blocker]["total"] += 1
+            source_outcomes[source]["total"] += 1
+
+            is_done = s["status"] == "completed"
+            if is_done:
+                blocker_outcomes[blocker]["completed"] += 1
+                source_outcomes[source]["completed"] += 1
+            else:
+                blocker_outcomes[blocker]["incomplete"] += 1
+
+            t_steps = int(s.get("total_steps") or 0)
+            c_steps = int(s.get("completed_steps") or 0)
+            if t_steps > 0:
+                s_rate = (c_steps / t_steps) * 100.0
+                if is_done:
+                    completed_step_rates.append(s_rate)
+                else:
+                    incomplete_step_rates.append(s_rate)
+
             tname = (s.get("task_name") or "").strip()
             if tname:
                 norm = tname[:60]
                 task_counts[norm] += 1
-                if s["status"] in ("partial", "interrupted"):
+                if not is_done:
                     postponed_counts[norm] += 1
 
-            if s["status"] in ("partial", "interrupted") and s.get("outcome"):
+            if not is_done and s.get("outcome"):
                 interruption_outcomes[str(s["outcome"])] += 1
+
+            planned_sec = max(1, int(s.get("planned_duration_sec") or 900))
+            actual_sec = max(0, int(s.get("actual_duration_sec") or 0))
+            p_min = round(planned_sec / 60.0, 1)
+            a_min = round(actual_sec / 60.0, 1)
+            diff_min = round(a_min - p_min, 1)
+            util_pct = round((actual_sec / planned_sec) * 100.0, 1)
+
+            planned_mins_all.append(p_min)
+            actual_mins_all.append(a_min)
+            variances_all.append(diff_min)
+            utilizations_all.append(util_pct)
+            if actual_sec < planned_sec * 0.9:
+                early_finish_sprints += 1
+            elif actual_sec > planned_sec * 1.05:
+                overtime_sprints += 1
+
+            time_series.append(
+                {
+                    "label": f"#{s['id']} {(tname[:18] + '…') if len(tname) > 18 else (tname or 'Sprint')}",
+                    "planned_min": p_min,
+                    "actual_min": a_min,
+                    "diff_min": diff_min,
+                    "utilization_pct": util_pct,
+                    "status": s["status"],
+                }
+            )
 
             try:
                 dt = datetime.fromisoformat(str(s["start_time"]).replace("Z", "+00:00"))
                 period = _hour_to_period(dt.hour)
                 period_stats[period]["total"] += 1
-                if s["status"] == "completed":
+                if is_done:
                     period_stats[period]["completed"] += 1
             except Exception:
                 pass
 
-        # Consistency trend (first half vs second half completion rate when >= 4 sprints)
+        for a in analyses:
+            blocker_counter[a.get("detected_blocker") or "Unknown or other"] += 1
+
+        time_accuracy = {
+            "avg_planned_min": round(sum(planned_mins_all) / len(planned_mins_all), 1) if planned_mins_all else 0.0,
+            "avg_actual_min": round(sum(actual_mins_all) / len(actual_mins_all), 1) if actual_mins_all else 0.0,
+            "avg_variance_min": round(sum(variances_all) / len(variances_all), 1) if variances_all else 0.0,
+            "avg_utilization_pct": round(sum(utilizations_all) / len(utilizations_all), 1) if utilizations_all else 0.0,
+            "early_finish_sprints": early_finish_sprints,
+            "overtime_sprints": overtime_sprints,
+            "time_series": time_series[-12:],
+        }
+
+        # ── 3. Patterns in successful task completion ──
+        by_blocker = [
+            {
+                "blocker": b,
+                "total": v["total"],
+                "completed": v["completed"],
+                "incomplete": v["incomplete"],
+                "completion_rate": round((v["completed"] / v["total"]) * 100.0, 1) if v["total"] else 0.0,
+            }
+            for b, v in blocker_outcomes.items()
+        ]
+        by_blocker.sort(key=lambda x: (-x["completion_rate"], -x["total"]))
+
+        by_source = [
+            {
+                "source": src.upper(),
+                "total": v["total"],
+                "completed": v["completed"],
+                "completion_rate": round((v["completed"] / v["total"]) * 100.0, 1) if v["total"] else 0.0,
+            }
+            for src, v in source_outcomes.items()
+        ]
+        by_source.sort(key=lambda x: (-x["completion_rate"], -x["total"]))
+
+        success_patterns = {
+            "by_blocker": by_blocker,
+            "by_source": by_source,
+            "best_handled_blocker": by_blocker[0]["blocker"] if by_blocker and by_blocker[0]["completed"] > 0 else None,
+            "avg_step_rate_completed": round(sum(completed_step_rates) / len(completed_step_rates), 1) if completed_step_rates else None,
+            "avg_step_rate_incomplete": round(sum(incomplete_step_rates) / len(incomplete_step_rates), 1) if incomplete_step_rates else None,
+        }
+
+        # ── 4. Multi-step agent plan execution summary (Milestone 6 memory) ──
+        plans = self.db.fetch_all("SELECT status FROM agent_plans")
+        plan_steps = self.db.fetch_all("SELECT status FROM agent_plan_steps")
+        total_plans = len(plans)
+        completed_plans = sum(1 for p in plans if p["status"] == "completed")
+        partial_plans = sum(1 for p in plans if p["status"] == "partial")
+        failed_plans = sum(1 for p in plans if p["status"] == "failed")
+        verified_steps = sum(1 for ps in plan_steps if ps["status"] == "verified")
+        rejected_steps = sum(1 for ps in plan_steps if ps["status"] == "rejected")
+        failed_steps = sum(1 for ps in plan_steps if ps["status"] == "failed")
+        agent_plan_summary = {
+            "total_plans": total_plans,
+            "completed_plans": completed_plans,
+            "partial_plans": partial_plans,
+            "failed_plans": failed_plans,
+            "total_agent_steps": len(plan_steps),
+            "verified_steps": verified_steps,
+            "rejected_steps": rejected_steps,
+            "failed_steps": failed_steps,
+            "plan_completion_rate": round((completed_plans / total_plans) * 100.0, 1) if total_plans > 0 else 0.0,
+        }
+
+        # ── 5. Consistency trend (first half vs second half when >= 4 sprints) ──
         consistency_trend: Optional[str] = None
         if len(sprints) >= 4:
             mid = len(sprints) // 2
@@ -127,6 +280,10 @@ class InsightsService:
             "has_sufficient_data": has_sufficient_data,
             "min_required": MIN_SPRINTS_FOR_INSIGHTS,
             "stats": stats,
+            "completed_vs_abandoned": completed_vs_abandoned,
+            "time_accuracy": time_accuracy,
+            "success_patterns": success_patterns,
+            "agent_plan_summary": agent_plan_summary,
             "blocker_breakdown": [{"blocker": k, "count": v} for k, v in blocker_counter.most_common()],
             "repeated_postponed_tasks": [
                 {"task": k, "non_completed_count": v}
@@ -151,16 +308,31 @@ class InsightsService:
                 "so recommendations are based on real history rather than guesses."
             )
 
+        ta = data.get("time_accuracy", {})
+        cva = data.get("completed_vs_abandoned", {})
+        sp = data.get("success_patterns", {})
+        ag = data.get("agent_plan_summary", {})
+
         compact_payload = {
-            "total_finalized_sprints": data["stats"]["total_sprints"],
-            "completed_sprints": data["stats"]["completed_sprints"],
-            "partial_sprints": data["stats"]["partial_sprints"],
-            "interrupted_sprints": data["stats"]["interrupted_sprints"],
+            "completed_vs_abandoned": cva,
             "completion_rate_pct": data["stats"]["completion_rate"],
             "step_completion_rate_pct": data["stats"]["step_completion_rate"],
-            "avg_focus_minutes": data["stats"]["avg_focus_min"],
-            "total_focus_minutes": data["stats"]["total_focus_min"],
+            "time_accuracy": {
+                "avg_planned_min": ta.get("avg_planned_min"),
+                "avg_actual_min": ta.get("avg_actual_min"),
+                "avg_variance_min": ta.get("avg_variance_min"),
+                "avg_utilization_pct": ta.get("avg_utilization_pct"),
+                "early_finish_sprints": ta.get("early_finish_sprints"),
+                "overtime_sprints": ta.get("overtime_sprints"),
+            },
             "common_blockers": data["blocker_breakdown"][:5],
+            "success_patterns": {
+                "by_blocker": sp.get("by_blocker", [])[:5],
+                "by_source": sp.get("by_source", []),
+                "avg_step_rate_completed": sp.get("avg_step_rate_completed"),
+                "avg_step_rate_incomplete": sp.get("avg_step_rate_incomplete"),
+            },
+            "agent_plan_summary": ag,
             "interruption_reasons": data["interruption_reasons"][:5],
             "postponed_tasks": data["repeated_postponed_tasks"][:5],
             "best_period_utc": data["best_period"],
@@ -181,5 +353,5 @@ class InsightsService:
             schema=InsightsAIReport,
             feature="productivity_insights",
             temperature=0.3,
-            max_tokens=700,
+            max_tokens=750,
         )

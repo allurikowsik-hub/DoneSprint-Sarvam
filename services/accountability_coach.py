@@ -19,6 +19,9 @@ def build_sprint_context_block(
     time_remaining_sec: int,
     detected_blocker: str = "Unknown or other",
     success_criteria: str = "",
+    elapsed_sec: Optional[int] = None,
+    planned_sec: Optional[int] = None,
+    execution_context: str = "",
 ) -> str:
     """Format the live sprint snapshot injected into the accountability coach prompt."""
     completed = [s["step_text"] for s in steps if s.get("is_completed")]
@@ -27,6 +30,16 @@ def build_sprint_context_block(
     completed_lines = "\n".join(f"  - [DONE] {txt}" for txt in completed) if completed else "  - None yet"
     remaining_lines = "\n".join(f"  - [TODO] {txt}" for txt in remaining) if remaining else "  - All steps checked off"
 
+    timing_line = f"- Time Remaining: {format_mm_ss(time_remaining_sec)} ({time_remaining_sec} seconds)"
+    if elapsed_sec is not None and planned_sec is not None and planned_sec > 0:
+        timing_line += f" | Elapsed: {format_mm_ss(elapsed_sec)} / {format_mm_ss(planned_sec)}"
+
+    urgency_note = ""
+    if time_remaining_sec <= 300:
+        urgency_note = "- Pacing Alert: <= 5 minutes left — shrink scope to ONE clean micro-win.\n"
+
+    history_block = f"\n{execution_context.strip()}\n" if execution_context and execution_context.strip() else ""
+
     return (
         "LIVE SPRINT CONTEXT:\n"
         f"- Original Task: {task_name}\n"
@@ -34,10 +47,12 @@ def build_sprint_context_block(
         f"- Detected Blocker: {detected_blocker}\n"
         f"- Distraction-Control Rule: {distraction_rule}\n"
         f"- Success Criteria: {success_criteria or 'Finish the planned steps with visible progress'}\n"
-        f"- Time Remaining: {format_mm_ss(time_remaining_sec)} ({time_remaining_sec} seconds)\n"
-        f"- Progress: {len(completed)}/{len(steps)} steps completed\n"
+        f"{timing_line}\n"
+        f"{urgency_note}"
+        f"- Progress: {len(completed)}/{len(steps)} steps verified checked off\n"
         f"- Completed Steps:\n{completed_lines}\n"
-        f"- Remaining Steps:\n{remaining_lines}\n"
+        f"- Remaining Steps (do NOT assume completed):\n{remaining_lines}\n"
+        f"{history_block}"
     )
 
 
@@ -63,6 +78,9 @@ class AccountabilityCoachService:
         chat_history: list[dict[str, str]],
         detected_blocker: str = "Unknown or other",
         success_criteria: str = "",
+        elapsed_sec: Optional[int] = None,
+        planned_sec: Optional[int] = None,
+        execution_context: str = "",
     ) -> str:
         msg = (user_message or "").strip()
         if not msg:
@@ -78,6 +96,9 @@ class AccountabilityCoachService:
             time_remaining_sec=time_remaining_sec,
             detected_blocker=detected_blocker,
             success_criteria=success_criteria,
+            elapsed_sec=elapsed_sec,
+            planned_sec=planned_sec,
+            execution_context=execution_context,
         )
 
         messages: list[dict[str, str]] = [

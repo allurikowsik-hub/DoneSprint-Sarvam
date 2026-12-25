@@ -137,9 +137,23 @@ CREATE TABLE IF NOT EXISTS agent_approvals (
     plan_id TEXT NOT NULL,
     step_id TEXT NOT NULL,
     decision TEXT NOT NULL,
-    -- decision values: approved, rejected, approved_all
+    -- decision values: approved, rejected, approved_all, cancelled
     reason TEXT NOT NULL DEFAULT '',
     decided_at TEXT NOT NULL,
+    FOREIGN KEY (plan_id) REFERENCES agent_plans(plan_id) ON DELETE CASCADE
+);
+
+-- Milestone 8: Structured execution logs, retries, failures, and duplicate guards
+CREATE TABLE IF NOT EXISTS agent_execution_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    plan_id TEXT NOT NULL,
+    step_id TEXT NULL,
+    event_type TEXT NOT NULL,
+    status TEXT NOT NULL,
+    attempt INTEGER NOT NULL DEFAULT 1,
+    message TEXT NOT NULL,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
     FOREIGN KEY (plan_id) REFERENCES agent_plans(plan_id) ON DELETE CASCADE
 );
 
@@ -152,3 +166,4 @@ CREATE INDEX IF NOT EXISTS idx_api_usage_created ON api_usage_logs(created_at DE
 CREATE INDEX IF NOT EXISTS idx_agent_plans_created ON agent_plans(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_agent_plan_steps_plan ON agent_plan_steps(plan_id, step_order);
 CREATE INDEX IF NOT EXISTS idx_agent_approvals_plan ON agent_approvals(plan_id, decided_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_exec_logs_plan ON agent_execution_logs(plan_id, id ASC);

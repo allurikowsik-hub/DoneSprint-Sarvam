@@ -63,7 +63,9 @@ class _MemoryAwareStubAI:
                     "## 1. What is a decorator in Python?\n"
                     "**Strong answer covers:** Wraps a callable to extend behavior.\n\n"
                     "## 2. Why use generators?\n"
-                    "**Strong answer covers:** Lazy yield evaluation saves memory.\n"
+                    "**Strong answer covers:** Lazy yield evaluation saves memory.\n\n"
+                    "## 3. When should you use async/await?\n"
+                    "**Strong answer covers:** I/O-bound concurrency without blocking threads.\n"
                 ),
             }
         )

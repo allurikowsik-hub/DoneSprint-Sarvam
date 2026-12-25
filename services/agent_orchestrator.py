@@ -19,6 +19,8 @@ Evolves the single-action Action Center into a controlled multi-step agent:
 
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
 from collections import deque
 from pathlib import Path
@@ -29,7 +31,7 @@ from pydantic import BaseModel, Field
 from database.db import utc_now_iso
 from services.action_engine import ActionEngineError, ActionEngineService
 from services.history_service import HistoryService
-from services.sarvam_client import SarvamClientService, get_sarvam_client, load_prompt
+from services.sarvam_client import SarvamClientService, SarvamConfigError, get_sarvam_client, load_prompt
 from services.tool_registry import (
     ToolRegistry,
     ToolRegistryError,
@@ -55,6 +57,24 @@ PlanStatus = Literal[
     "partial",
     "failed",
 ]
+
+
+def execution_fingerprint(tool_name: str, args: dict[str, Any]) -> str:
+    """Deterministic SHA-256 prefix identifying identical tool + argument executions."""
+    canonical = json.dumps({"tool": tool_name, "args": args}, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+
+
+def _is_retryable_error(exc: Exception) -> bool:
+    """Only retry genuinely transient failures — never retry auth, config, or schema rejections."""
+    if isinstance(exc, (SarvamConfigError, ToolRegistryError, ActionEngineError)):
+        return False
+    msg = str(exc).lower()
+    non_retryable = ("401", "403", "authentication", "invalid api key", "missing", "rejected", "unsafe")
+    if any(tok in msg for tok in non_retryable):
+        return False
+    transient = ("timeout", "timed out", "429", "502", "503", "504", "temporarily", "connection", "busy", "network")
+    return any(tok in msg for tok in transient)
 
 
 class OrchestrationError(Exception):
@@ -286,7 +306,58 @@ class AgentOrchestratorService:
         )
         if persist:
             self.history.save_agent_plan(plan)
+            self._safe_log(
+                plan.plan_id,
+                "plan_created",
+                "awaiting_approval",
+                f"Created validated {len(plan.steps)}-step plan.",
+                metadata={"order": plan.execution_order},
+            )
         return plan
+
+    def _safe_log(
+        self,
+        plan_id: str,
+        event_type: str,
+        status: str,
+        message: str,
+        *,
+        step_id: Optional[str] = None,
+        attempt: int = 1,
+        metadata: Optional[dict[str, Any]] = None,
+    ) -> None:
+        try:
+            self.history.log_execution_event(
+                plan_id,
+                event_type,
+                status,
+                message,
+                step_id=step_id,
+                attempt=attempt,
+                metadata=metadata,
+            )
+        except Exception:
+            pass
+
+    @staticmethod
+    def summarize_incomplete_steps(plan: AgentPlan) -> list[dict[str, str]]:
+        """Return every step that is NOT verified so incomplete work is always reported honestly."""
+        incomplete: list[dict[str, str]] = []
+        for s in plan.steps:
+            if s.status != "verified":
+                incomplete.append(
+                    {
+                        "step_id": s.step_id,
+                        "title": s.title,
+                        "status": s.status,
+                        "reason": s.error or (
+                            "Awaiting explicit user approval." if s.status == "proposed"
+                            else "Approved but not executed yet." if s.status == "approved"
+                            else "Not yet verified."
+                        ),
+                    }
+                )
+        return incomplete
 
     def approve_step(self, plan: AgentPlan, step_id: str, persist: bool = True) -> AgentPlan:
         updated_steps = []
@@ -308,6 +379,7 @@ class AgentOrchestratorService:
         if persist and changed:
             self.history.save_agent_plan(updated)
             self.history.record_approval(updated.plan_id, step_id, "approved")
+            self._safe_log(updated.plan_id, "step_approved", "approved", f"User approved {step_id}.", step_id=step_id)
         return updated
 
     def reject_step(
@@ -336,6 +408,69 @@ class AgentOrchestratorService:
         if persist and changed:
             self.history.save_agent_plan(updated)
             self.history.record_approval(updated.plan_id, step_id, "rejected", reason=reason)
+            self._safe_log(updated.plan_id, "step_rejected", "rejected", reason, step_id=step_id)
+        return updated
+
+    def retry_step(self, plan: AgentPlan, step_id: str, persist: bool = True) -> AgentPlan:
+        """Safely reset a failed or skipped step back to approved for user-initiated recovery."""
+        updated_steps = []
+        found = False
+        changed = False
+        for s in plan.steps:
+            if s.step_id == step_id:
+                found = True
+                if s.status in ("failed", "skipped"):
+                    updated_steps.append(
+                        s.model_copy(update={"status": "approved", "error": None, "finished_at": None})
+                    )
+                    changed = True
+                else:
+                    updated_steps.append(s)
+            else:
+                updated_steps.append(s)
+        if not found:
+            raise OrchestrationError(f"Unknown step '{step_id}'.")
+        updated = plan.model_copy(update={"steps": updated_steps, "status": compute_plan_status(updated_steps)})
+        if persist and changed:
+            self.history.save_agent_plan(updated)
+            self._safe_log(
+                updated.plan_id,
+                "retry_requested",
+                "approved",
+                f"User requested safe retry for {step_id}.",
+                step_id=step_id,
+            )
+        return updated
+
+    def cancel_plan(
+        self,
+        plan: AgentPlan,
+        reason: str = "Cancelled by user before execution.",
+        persist: bool = True,
+    ) -> AgentPlan:
+        """Safely cancel all pending (proposed/approved) steps without affecting already verified outputs."""
+        cancelled_ids: list[str] = []
+        updated_steps = []
+        for s in plan.steps:
+            if s.status in ("proposed", "approved"):
+                updated_steps.append(
+                    s.model_copy(update={"status": "rejected", "error": reason, "finished_at": utc_now_iso()})
+                )
+                cancelled_ids.append(s.step_id)
+            else:
+                updated_steps.append(s)
+        updated = plan.model_copy(update={"steps": updated_steps, "status": compute_plan_status(updated_steps)})
+        if persist and cancelled_ids:
+            self.history.save_agent_plan(updated)
+            for sid in cancelled_ids:
+                self.history.record_approval(updated.plan_id, sid, "cancelled", reason=reason)
+            self._safe_log(
+                updated.plan_id,
+                "plan_cancelled",
+                updated.status,
+                f"Cancelled {len(cancelled_ids)} pending step(s): {', '.join(cancelled_ids)}.",
+                metadata={"cancelled_steps": cancelled_ids},
+            )
         return updated
 
     def approve_all_proposed(self, plan: AgentPlan, persist: bool = True) -> AgentPlan:
@@ -352,6 +487,7 @@ class AgentOrchestratorService:
             self.history.save_agent_plan(updated)
             for sid in approved_ids:
                 self.history.record_approval(updated.plan_id, sid, "approved_all")
+                self._safe_log(updated.plan_id, "step_approved", "approved", f"Bulk approved {sid}.", step_id=sid)
         return updated
 
     def _enrich_args_with_upstream_context(
@@ -377,42 +513,46 @@ class AgentOrchestratorService:
         for field in ("focus_areas", "setup_notes", "key_features", "topics"):
             if field in enriched and isinstance(enriched[field], str):
                 combined = f"{enriched[field].strip()} ({context_suffix})".strip()
-                # Respect schema max length safely
                 enriched[field] = combined[:395]
                 break
         return enriched
 
-    def execute_approved_steps(self, plan: AgentPlan, persist: bool = True) -> AgentPlan:
-        """Execute approved steps sequentially in topological order and verify each output.
-
-        Safety rules:
-          - Never executes a step requiring approval unless its status is `approved`.
-          - Never executes a step whose upstream dependency failed, was rejected, or skipped.
-          - Marks a step `verified` ONLY if the registered tool's structural verifier passes.
-        """
+    def execute_approved_steps(
+        self,
+        plan: AgentPlan,
+        persist: bool = True,
+        max_retries: int = 1,
+    ) -> AgentPlan:
+        """Execute approved steps sequentially in topological order with dedup guard, bounded retries, and verification."""
         step_map: dict[str, AgentStep] = {s.step_id: s.model_copy() for s in plan.steps}
         order = resolve_execution_order(list(step_map.values()))
+        max_attempts = max(1, 1 + int(max_retries))
+
+        # Track verified tool+argument fingerprints in this plan to avoid duplicate execution
+        verified_fingerprints: dict[str, str] = {
+            execution_fingerprint(s.tool_name, s.arguments): s.step_id
+            for s in step_map.values()
+            if s.status == "verified"
+        }
 
         for sid in order:
             step = step_map[sid]
 
-            # Already terminal? Leave untouched (prevents duplicate execution)
             if step.status in ("verified", "completed", "failed", "rejected", "skipped"):
                 continue
 
-            # Check upstream dependencies first
+            # Upstream failure / rejection propagation
             blocked_deps = [
                 dep for dep in step.depends_on
                 if step_map[dep].status in ("failed", "rejected", "skipped")
             ]
             if blocked_deps:
+                msg = f"Skipped because upstream step(s) did not succeed: {', '.join(blocked_deps)}."
                 step_map[sid] = step.model_copy(
-                    update={
-                        "status": "skipped",
-                        "error": f"Skipped because upstream step(s) did not succeed: {', '.join(blocked_deps)}.",
-                        "finished_at": utc_now_iso(),
-                    }
+                    update={"status": "skipped", "error": msg, "finished_at": utc_now_iso()}
                 )
+                if persist:
+                    self._safe_log(plan.plan_id, "step_skipped", "skipped", msg, step_id=sid)
                 continue
 
             waiting_deps = [
@@ -420,57 +560,117 @@ class AgentOrchestratorService:
                 if step_map[dep].status not in ("verified", "completed")
             ]
             if waiting_deps:
-                # Leave awaiting approval / waiting on upstream
                 continue
 
-            # Enforce explicit approval boundary
+            # Strict approval boundary
             if step.requires_approval and step.status != "approved":
                 continue
 
-            # Transition: approved -> running
+            # Duplicate-execution guard (same tool + exact arguments already verified in this plan)
+            fp = execution_fingerprint(step.tool_name, step.arguments)
+            if fp in verified_fingerprints and verified_fingerprints[fp] != sid:
+                dup_of = verified_fingerprints[fp]
+                msg = f"Skipped duplicate execution — identical tool and arguments already verified in '{dup_of}'."
+                step_map[sid] = step.model_copy(
+                    update={"status": "skipped", "error": msg, "finished_at": utc_now_iso()}
+                )
+                if persist:
+                    self._safe_log(
+                        plan.plan_id,
+                        "duplicate_skipped",
+                        "skipped",
+                        msg,
+                        step_id=sid,
+                        metadata={"duplicate_of": dup_of, "fingerprint": fp},
+                    )
+                continue
+
             step.status = "running"
             step.started_at = utc_now_iso()
             step.error = None
 
-            try:
-                enriched_args = self._enrich_args_with_upstream_context(step, step_map)
-                validated_args = self.registry.validate_args(step.tool_name, enriched_args)
+            for attempt in range(1, max_attempts + 1):
+                if persist:
+                    evt = "step_started" if attempt == 1 else "step_retry"
+                    self._safe_log(
+                        plan.plan_id,
+                        evt,
+                        "running",
+                        f"Executing {step.tool_name} (attempt {attempt}/{max_attempts}).",
+                        step_id=sid,
+                        attempt=attempt,
+                    )
+                try:
+                    enriched_args = self._enrich_args_with_upstream_context(step, step_map)
+                    validated_args = self.registry.validate_args(step.tool_name, enriched_args)
 
-                proposal = self.action_engine.propose_action(step.tool_name, validated_args)
-                saved = self.action_engine.approve_and_save(
-                    proposal,
-                    user_approved=True,
-                )
+                    proposal = self.action_engine.propose_action(step.tool_name, validated_args)
+                    saved = self.action_engine.approve_and_save(proposal, user_approved=True)
 
-                # Transition: running -> completed (written to disk, NOT yet verified!)
-                step.status = "completed"
-                step.filename = saved.filename
-                step.saved_path = saved.saved_path
-                step.output_title = saved.title
-                step.output_summary = saved.explanation
-                step.record_id = saved.record_id
+                    step.status = "completed"
+                    step.filename = saved.filename
+                    step.saved_path = saved.saved_path
+                    step.output_title = saved.title
+                    step.output_summary = saved.explanation
+                    step.record_id = saved.record_id
 
-                # Run real structural verification
-                file_path = Path(saved.saved_path) if saved.saved_path else Path("")
-                verification = self.registry.verify_output(
-                    step.tool_name,
-                    file_path,
-                    saved.content_markdown,
-                    validated_args,
-                )
-                step.verification = verification
-                step.finished_at = utc_now_iso()
+                    file_path = Path(saved.saved_path) if saved.saved_path else Path("")
+                    verification = self.registry.verify_output(
+                        step.tool_name,
+                        file_path,
+                        saved.content_markdown,
+                        validated_args,
+                    )
+                    step.verification = verification
+                    step.finished_at = utc_now_iso()
 
-                if verification.verified:
-                    step.status = "verified"
-                else:
-                    step.status = "failed"
+                    if verification.verified:
+                        step.status = "verified"
+                        verified_fingerprints[fp] = sid
+                        if persist:
+                            self._safe_log(
+                                plan.plan_id,
+                                "step_verified",
+                                "verified",
+                                verification.summary,
+                                step_id=sid,
+                                attempt=attempt,
+                                metadata={"filename": saved.filename},
+                            )
+                        break
+
                     failed_checks = [c.name for c in verification.checks if not c.passed]
+                    step.status = "failed"
                     step.error = f"Output verification failed: {', '.join(failed_checks)}."
-            except (ToolRegistryError, ActionEngineError, Exception) as exc:
-                step.status = "failed"
-                step.error = str(exc)
-                step.finished_at = utc_now_iso()
+                    if persist:
+                        self._safe_log(
+                            plan.plan_id,
+                            "step_failed",
+                            "failed",
+                            step.error,
+                            step_id=sid,
+                            attempt=attempt,
+                            metadata={"failed_checks": failed_checks},
+                        )
+                    # Do NOT auto-retry deterministic verification failures to protect credits
+                    break
+                except (ToolRegistryError, ActionEngineError, Exception) as exc:
+                    step.status = "failed"
+                    step.error = str(exc)
+                    step.finished_at = utc_now_iso()
+                    can_retry = attempt < max_attempts and _is_retryable_error(exc)
+                    if persist:
+                        self._safe_log(
+                            plan.plan_id,
+                            "step_failed",
+                            "failed",
+                            f"{exc}" + (" (will retry once)" if can_retry else ""),
+                            step_id=sid,
+                            attempt=attempt,
+                            metadata={"retryable": can_retry},
+                        )
+                    if not can_retry:
+                        break
 
             step_map[sid] = step
 

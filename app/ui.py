@@ -690,28 +690,46 @@ def _render_agent_plan_tab(engine: ActionEngineService) -> None:
                 plan = orchestrator.reject_step(plan, step.step_id)
                 st.session_state["agent_plan"] = plan.model_dump()
                 st.rerun()
+        elif step.status in ("failed", "skipped"):
+            rc1, _ = st.columns([1.2, 2.8])
+            if rc1.button(f"↻ Retry {step.step_id}", key=f"ag_retry_{step.step_id}", use_container_width=True):
+                plan = orchestrator.retry_step(plan, step.step_id)
+                st.session_state["agent_plan"] = plan.model_dump()
+                st.rerun()
+
+    incomplete = orchestrator.summarize_incomplete_steps(plan)
+    if incomplete and plan.status in ("partial", "failed"):
+        lines_txt = "\n".join(f"- **`{i['step_id']}`** ({i['status']}): {i['reason']}" for i in incomplete)
+        st.warning(f"**Incomplete steps reported honestly ({len(incomplete)}):**\n{lines_txt}")
 
     has_proposed = any(s.status == "proposed" for s in plan.steps)
     has_approved = any(s.status == "approved" for s in plan.steps)
-    ac1, ac2 = st.columns(2)
+    ac1, ac2, ac3 = st.columns(3)
     with ac1:
         if has_proposed:
-            if st.button("Approve All Proposed Steps", use_container_width=True, key="agent_approve_all"):
+            if st.button("Approve All Proposed", use_container_width=True, key="agent_approve_all"):
                 plan = orchestrator.approve_all_proposed(plan)
                 st.session_state["agent_plan"] = plan.model_dump()
                 st.rerun()
     with ac2:
         if has_approved:
-            if st.button("▶ Execute & Verify Approved Steps", type="primary", use_container_width=True, key="agent_exec_btn"):
+            if st.button("▶ Execute & Verify", type="primary", use_container_width=True, key="agent_exec_btn"):
                 with st.spinner("Executing approved steps sequentially and verifying outputs…"):
                     updated = orchestrator.execute_approved_steps(plan)
                     st.session_state["agent_plan"] = updated.model_dump()
+                st.rerun()
+    with ac3:
+        if has_proposed or has_approved:
+            if st.button("Cancel Pending Steps", use_container_width=True, key="agent_cancel_btn"):
+                plan = orchestrator.cancel_plan(plan)
+                st.session_state["agent_plan"] = plan.model_dump()
+                st.info("Cancelled all pending steps; verified outputs remain intact.")
                 st.rerun()
 
 
 def _render_agent_history_section(history: HistoryService) -> None:
     st.markdown("<div style='height: 16px;'></div>", unsafe_allow_html=True)
-    st.markdown('<div class="ds-card-title">Previous Agent Executions &amp; Approval Audit Log</div>', unsafe_allow_html=True)
+    st.markdown('<div class="ds-card-title">Previous Agent Executions, Approvals &amp; Logs</div>', unsafe_allow_html=True)
     saved_plans = history.list_agent_plans(limit=15)
     if not saved_plans:
         st.caption("No persisted multi-step agent plans yet. Create a plan above and it will be saved automatically in SQLite.")
@@ -742,6 +760,13 @@ def _render_agent_history_section(history: HistoryService) -> None:
                     st.caption(
                         f"• `{ap['step_id']}` → **{ap['decision']}** at {_format_timestamp(ap['decided_at'])}"
                         + (f" ({ap['reason']})" if ap.get("reason") else "")
+                    )
+            if detail.get("execution_logs"):
+                st.markdown("**Structured Execution Log:**")
+                for lg in detail["execution_logs"]:
+                    sid_lbl = f"`{lg['step_id']}` " if lg.get("step_id") else ""
+                    st.caption(
+                        f"• [{lg['event_type']} · attempt {lg['attempt']}] {sid_lbl}{lg['status'].upper()} — {lg['message']}"
                     )
             bc1, bc2 = st.columns([1.4, 1])
             with bc1:
@@ -1041,6 +1066,9 @@ def _send_coach_message(user_msg: str) -> None:
     history_svc.add_coach_message(active["sprint_id"], "user", clean, time_remaining_sec=rem)
 
     try:
+        elapsed = compute_elapsed_seconds(active)
+        planned = int(active.get("planned_duration_sec", 900))
+        exec_ctx = history_svc.format_context_for_prompt(active["task_name"], limit=2)
         reply = coach_svc.reply(
             user_message=clean,
             task_name=active["task_name"],
@@ -1051,6 +1079,9 @@ def _send_coach_message(user_msg: str) -> None:
             chat_history=active["chat_history"],
             detected_blocker=active.get("detected_blocker", "Unknown or other"),
             success_criteria=active.get("success_criteria", ""),
+            elapsed_sec=elapsed,
+            planned_sec=planned,
+            execution_context=exec_ctx,
         )
         active["chat_history"].append({"role": "assistant", "content": reply})
         history_svc.add_coach_message(active["sprint_id"], "assistant", reply, time_remaining_sec=rem)
@@ -1641,22 +1672,70 @@ def render_productivity_insights() -> None:
         return
 
     # Real KPI summary row
+    cva = data["completed_vs_abandoned"]
+    ta = data["time_accuracy"]
+    ag = data["agent_plan_summary"]
+    sp = data["success_patterns"]
+
     c1, c2, c3, c4 = st.columns(4)
     with c1:
-        _kpi_card("Finalized Sprints", str(stats["total_sprints"]), "Sample size", "#F8FAFC")
+        _kpi_card(
+            "Completed vs Abandoned",
+            f"{cva['completed']} / {cva['abandoned_stale']}",
+            f"{cva['partial']} partial · {cva['interrupted']} interrupted",
+            "#6EE7B7",
+        )
     with c2:
-        _kpi_card("Avg Focus Duration", f"{stats['avg_focus_min']:.1f} min", f"{stats['total_focus_min']:.0f} min total", "#A5B4FC")
+        _kpi_card(
+            "Time Utilization",
+            f"{ta['avg_utilization_pct']:.0f}%",
+            f"Avg {ta['avg_actual_min']:.1f}m actual vs {ta['avg_planned_min']:.1f}m planned",
+            "#A5B4FC",
+        )
     with c3:
         top_blocker = data["blocker_breakdown"][0]["blocker"] if data["blocker_breakdown"] else "—"
-        _kpi_card("Top Blocker", top_blocker[:18], f"{data['blocker_breakdown'][0]['count']} occurrence(s)" if data["blocker_breakdown"] else "—", "#FCD34D")
+        _kpi_card(
+            "Top Blocker",
+            top_blocker[:18],
+            f"{data['blocker_breakdown'][0]['count']} occurrence(s)" if data["blocker_breakdown"] else "—",
+            "#FCD34D",
+        )
     with c4:
-        best_p = data["best_period"]["period"].split(" ")[0] if data["best_period"] else "Need 4+"
-        best_sub = f"{data['best_period']['rate']:.0f}% completion" if data["best_period"] else "More time data needed"
-        _kpi_card("Best Window", best_p, best_sub, "#6EE7B7")
+        if ag["total_plans"] > 0:
+            _kpi_card(
+                "Agent Verified Steps",
+                f"{ag['verified_steps']}/{ag['total_agent_steps']}",
+                f"{ag['completed_plans']}/{ag['total_plans']} plans completed",
+                "#38BDF8",
+            )
+        else:
+            best_p = data["best_period"]["period"].split(" ")[0] if data["best_period"] else "Need 4+"
+            best_sub = f"{data['best_period']['rate']:.0f}% completion" if data["best_period"] else "More time data needed"
+            _kpi_card("Best Window", best_p, best_sub, "#38BDF8")
 
     st.markdown("<div style='height: 14px;'></div>", unsafe_allow_html=True)
 
-    # Charts
+    # Estimated (Planned) vs Actual Time Chart
+    if ta["time_series"]:
+        tdf = pd.DataFrame(ta["time_series"])
+        fig_time = go.Figure()
+        fig_time.add_trace(
+            go.Bar(name="Planned (min)", x=tdf["label"], y=tdf["planned_min"], marker_color="rgba(148,163,184,0.55)")
+        )
+        fig_time.add_trace(
+            go.Bar(name="Actual (min)", x=tdf["label"], y=tdf["actual_min"], marker_color="#6366F1")
+        )
+        fig_time.update_layout(
+            title=f"Estimated vs. Actual Focus Time (avg variance: {ta['avg_variance_min']:+.1f} min)",
+            barmode="group",
+            height=290,
+            legend=dict(orientation="h", y=1.08),
+            **DARK_PLOT_LAYOUT,
+        )
+        fig_time.update_xaxes(type="category")
+        st.plotly_chart(fig_time, use_container_width=True)
+
+    # Charts: Blockers & Interruption Reasons
     ch1, ch2 = st.columns(2, gap="medium")
     with ch1:
         if data["blocker_breakdown"]:
@@ -1694,6 +1773,69 @@ def render_productivity_insights() -> None:
                 unsafe_allow_html=True,
             )
 
+    # Success Patterns Table & AI vs Manual Comparison
+    sp1, sp2 = st.columns(2, gap="medium")
+    with sp1:
+        if sp["by_blocker"]:
+            b_rows = "".join(
+                f"""
+                <tr style="border-top:1px solid rgba(148,163,184,0.12);">
+                    <td style="padding:6px 6px;color:#E2E8F0;font-size:0.80rem;">{html.escape(str(r['blocker']))}</td>
+                    <td style="padding:6px 6px;color:#94A3B8;text-align:right;font-family:'JetBrains Mono',monospace;font-size:0.78rem;">{r['completed']}/{r['total']}</td>
+                    <td style="padding:6px 6px;color:#6EE7B7;text-align:right;font-family:'JetBrains Mono',monospace;font-size:0.78rem;">{r['completion_rate']:.0f}%</td>
+                </tr>
+                """
+                for r in sp["by_blocker"][:6]
+            )
+            st.markdown(
+                f"""
+                <div class="ds-card">
+                    <div class="ds-card-title">Success Rate by Blocker</div>
+                    <table style="width:100%;border-collapse:collapse;">
+                        <thead><tr>
+                            <th style="text-align:left;padding:4px 6px;color:#64748B;font-size:0.70rem;text-transform:uppercase;">Blocker</th>
+                            <th style="text-align:right;padding:4px 6px;color:#64748B;font-size:0.70rem;text-transform:uppercase;">Done</th>
+                            <th style="text-align:right;padding:4px 6px;color:#64748B;font-size:0.70rem;text-transform:uppercase;">Rate</th>
+                        </tr></thead>
+                        <tbody>{b_rows}</tbody>
+                    </table>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+    with sp2:
+        src_rows = "".join(
+            f"""
+            <tr style="border-top:1px solid rgba(148,163,184,0.12);">
+                <td style="padding:6px 6px;color:#E2E8F0;font-size:0.80rem;">{html.escape(str(r['source']))}</td>
+                <td style="padding:6px 6px;color:#94A3B8;text-align:right;font-family:'JetBrains Mono',monospace;font-size:0.78rem;">{r['completed']}/{r['total']}</td>
+                <td style="padding:6px 6px;color:#A5B4FC;text-align:right;font-family:'JetBrains Mono',monospace;font-size:0.78rem;">{r['completion_rate']:.0f}%</td>
+            </tr>
+            """
+            for r in sp["by_source"]
+        )
+        done_step_txt = f"{sp['avg_step_rate_completed']:.0f}%" if sp["avg_step_rate_completed"] is not None else "—"
+        inc_step_txt = f"{sp['avg_step_rate_incomplete']:.0f}%" if sp["avg_step_rate_incomplete"] is not None else "—"
+        st.markdown(
+            f"""
+            <div class="ds-card">
+                <div class="ds-card-title">Success Patterns (AI vs. Manual)</div>
+                <table style="width:100%;border-collapse:collapse;">
+                    <thead><tr>
+                        <th style="text-align:left;padding:4px 6px;color:#64748B;font-size:0.70rem;text-transform:uppercase;">Source</th>
+                        <th style="text-align:right;padding:4px 6px;color:#64748B;font-size:0.70rem;text-transform:uppercase;">Done</th>
+                        <th style="text-align:right;padding:4px 6px;color:#64748B;font-size:0.70rem;text-transform:uppercase;">Rate</th>
+                    </tr></thead>
+                    <tbody>{src_rows}</tbody>
+                </table>
+                <div class="ds-muted" style="margin-top:8px;font-size:0.78rem;">
+                    Avg steps finished: <strong style="color:#6EE7B7;">{done_step_txt}</strong> (completed) vs. <strong style="color:#FCD34D;">{inc_step_txt}</strong> (incomplete)
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
     # Patterns & postponed tasks
     p1, p2 = st.columns(2, gap="medium")
     with p1:
@@ -1703,6 +1845,9 @@ def render_productivity_insights() -> None:
             <div class="ds-card">
                 <div class="ds-card-title">Execution Consistency Trend</div>
                 <div class="ds-card-body">{html.escape(trend_text)}</div>
+                <div class="ds-muted" style="margin-top:6px;font-size:0.78rem;">
+                    Early finishes: <strong>{ta['early_finish_sprints']}</strong> · Overtime: <strong>{ta['overtime_sprints']}</strong> · Abandonment rate: <strong>{cva['abandonment_rate']:.0f}%</strong>
+                </div>
             </div>
             """,
             unsafe_allow_html=True,
@@ -1845,6 +1990,7 @@ def render_settings() -> None:
                     <div>
                         <div class="ds-kpi-label">Total Tokens</div>
                         <div style="font-family:'JetBrains Mono',monospace;font-size:1.35rem;font-weight:700;color:#A5B4FC;">{usage['total_tokens']:,}</div>
+                        <div class="ds-muted" style="font-size:0.70rem;">est. ₹{usage.get('estimated_cost_inr', 0.0):.4f}</div>
                     </div>
                     <div>
                         <div class="ds-kpi-label">Succeeded / Failed</div>

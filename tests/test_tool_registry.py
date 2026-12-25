@@ -59,7 +59,9 @@ def test_verifiers_pass_and_catch_incomplete_or_leaked_outputs(tmp_path):
         "## 1. What is a generator in Python?\n"
         "**Strong answer covers:** Lazy evaluation with `yield` and lower memory use.\n\n"
         "## 2. How do decorators work?\n"
-        "**Strong answer covers:** Higher-order functions wrapping another callable.\n"
+        "**Strong answer covers:** Higher-order functions wrapping another callable.\n\n"
+        "## 3. What is the difference between a list and a tuple?\n"
+        "**Strong answer covers:** Mutability, memory footprint, and hashability.\n"
     )
     iq_file.write_text(iq_good, encoding="utf-8")
     assert reg.verify_output("generate_interview_questions", iq_file, iq_good).verified is True

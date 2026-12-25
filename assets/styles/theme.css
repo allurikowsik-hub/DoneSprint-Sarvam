@@ -1,0 +1,436 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap');
+
+html, body, [class*="css"] {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.stApp {
+    background:
+        radial-gradient(900px 520px at 88% -8%, rgba(99, 102, 241, 0.14), transparent 60%),
+        radial-gradient(700px 420px at 10% 10%, rgba(139, 92, 246, 0.08), transparent 55%),
+        #090D16;
+    color: #F1F5F9;
+}
+
+/* Clean main container spacing */
+.block-container {
+    padding-top: 1.5rem !important;
+    padding-bottom: 3rem !important;
+    max-width: 1220px !important;
+}
+
+/* Sidebar polish */
+[data-testid="stSidebar"] {
+    background: #0B1120 !important;
+    border-right: 1px solid rgba(148, 163, 184, 0.12) !important;
+}
+[data-testid="stSidebar"] .block-container {
+    padding-top: 1.1rem !important;
+}
+
+/* Turn sidebar radio into sleek SaaS nav items */
+[data-testid="stSidebar"] div[role="radiogroup"] > label {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 10px;
+    padding: 0.55rem 0.78rem;
+    margin-bottom: 0.22rem;
+    transition: all 0.16s ease;
+    cursor: pointer;
+}
+[data-testid="stSidebar"] div[role="radiogroup"] > label:hover {
+    background: rgba(99, 102, 241, 0.10);
+    border-color: rgba(99, 102, 241, 0.24);
+}
+[data-testid="stSidebar"] div[role="radiogroup"] > label:has(input:checked) {
+    background: linear-gradient(90deg, rgba(99, 102, 241, 0.22), rgba(139, 92, 246, 0.12));
+    border-color: rgba(99, 102, 241, 0.48);
+}
+[data-testid="stSidebar"] div[role="radiogroup"] > label > div:first-child,
+[data-testid="stSidebar"] div[role="radiogroup"] label svg,
+[data-testid="stSidebar"] div[role="radiogroup"] [data-baseweb="radio"] > div:first-child {
+    display: none !important;
+}
+[data-testid="stSidebar"] div[role="radiogroup"] > label p {
+    color: #E2E8F0 !important;
+    font-size: 0.90rem !important;
+    font-weight: 500 !important;
+    margin: 0 !important;
+}
+[data-testid="stSidebar"] div[role="radiogroup"] > label:has(input:checked) p {
+    color: #FFFFFF !important;
+    font-weight: 600 !important;
+}
+/* Ensure checklist labels wrap cleanly instead of truncating */
+[data-testid="stCheckbox"] label p {
+    white-space: normal !important;
+    overflow-wrap: anywhere !important;
+    line-height: 1.4 !important;
+}
+
+/* Brand block */
+.ds-brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 4px 2px 16px 2px;
+    margin-bottom: 10px;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+}
+.ds-logo-mark {
+    width: 38px;
+    height: 38px;
+    border-radius: 11px;
+    background: linear-gradient(135deg, #6366F1 0%, #8B5CF6 100%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 800;
+    font-size: 0.92rem;
+    color: #FFFFFF;
+    letter-spacing: -0.02em;
+    box-shadow: 0 6px 18px rgba(99, 102, 241, 0.35);
+    flex-shrink: 0;
+}
+.ds-brand-title {
+    font-size: 1.08rem;
+    font-weight: 700;
+    color: #F8FAFC;
+    letter-spacing: -0.02em;
+    line-height: 1.2;
+}
+.ds-brand-tagline {
+    font-size: 0.72rem;
+    color: #94A3B8;
+    margin-top: 2px;
+}
+.ds-nav-section-label {
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.09em;
+    color: #64748B;
+    padding: 8px 6px 6px 6px;
+}
+
+/* Sidebar active sprint pill */
+.ds-active-pill {
+    background: linear-gradient(135deg, rgba(16,185,129,0.12), rgba(99,102,241,0.12));
+    border: 1px solid rgba(16,185,129,0.35);
+    border-radius: 12px;
+    padding: 10px 12px;
+    margin: 8px 0 8px 0;
+}
+.ds-active-pill-top {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    color: #A7F3D0;
+}
+.ds-pill-time {
+    margin-left: auto;
+    font-family: 'JetBrains Mono', monospace;
+    color: #FFFFFF;
+    font-size: 0.78rem;
+}
+.ds-active-pill-task {
+    font-size: 0.80rem;
+    color: #E2E8F0;
+    margin-top: 5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.ds-sidebar-footer {
+    background: rgba(15, 23, 42, 0.75);
+    border: 1px solid rgba(148, 163, 184, 0.14);
+    border-radius: 12px;
+    padding: 11px 12px;
+    margin-top: 8px;
+}
+.ds-status-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.ds-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    display: inline-block;
+    flex-shrink: 0;
+}
+.ds-status-text {
+    font-size: 0.80rem;
+    font-weight: 600;
+    color: #F1F5F9;
+}
+.ds-status-sub {
+    font-size: 0.71rem;
+    color: #94A3B8;
+    margin-top: 4px;
+    font-family: 'JetBrains Mono', monospace;
+}
+
+/* Hero & Headings */
+.ds-hero {
+    background: linear-gradient(135deg, rgba(99, 102, 241, 0.17) 0%, rgba(17, 24, 39, 0.94) 55%, rgba(15, 23, 42, 0.98) 100%);
+    border: 1px solid rgba(99, 102, 241, 0.28);
+    border-radius: 18px;
+    padding: 24px 28px;
+    margin-bottom: 18px;
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.28);
+}
+.ds-hero-kicker {
+    display: inline-block;
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #A5B4FC;
+    background: rgba(99, 102, 241, 0.16);
+    border: 1px solid rgba(99, 102, 241, 0.35);
+    border-radius: 999px;
+    padding: 3px 10px;
+    margin-bottom: 10px;
+}
+.ds-hero-title {
+    font-size: 1.85rem;
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    color: #F8FAFC;
+    margin: 0 0 6px 0;
+    line-height: 1.18;
+}
+.ds-hero-sub {
+    font-size: 0.96rem;
+    color: #94A3B8;
+    margin: 0;
+    max-width: 720px;
+    line-height: 1.5;
+}
+
+.ds-page-header {
+    margin-bottom: 14px;
+}
+.ds-page-title {
+    font-size: 1.55rem;
+    font-weight: 800;
+    color: #F8FAFC;
+    letter-spacing: -0.025em;
+    margin: 0 0 4px 0;
+}
+.ds-page-desc {
+    font-size: 0.90rem;
+    color: #94A3B8;
+    margin: 0;
+}
+
+/* KPI cards */
+.ds-kpi-card {
+    background: linear-gradient(180deg, rgba(17, 24, 39, 0.92), rgba(15, 23, 42, 0.92));
+    border: 1px solid rgba(148, 163, 184, 0.14);
+    border-radius: 14px;
+    padding: 16px 18px;
+    height: 100%;
+}
+.ds-kpi-label {
+    font-size: 0.74rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: #94A3B8;
+}
+.ds-kpi-value {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 1.65rem;
+    font-weight: 700;
+    color: #F8FAFC;
+    margin: 6px 0 3px 0;
+    letter-spacing: -0.02em;
+}
+.ds-kpi-foot {
+    font-size: 0.76rem;
+    color: #64748B;
+}
+
+/* General SaaS card */
+.ds-card {
+    background: rgba(17, 24, 39, 0.88);
+    border: 1px solid rgba(148, 163, 184, 0.14);
+    border-radius: 14px;
+    padding: 18px 20px;
+    margin-bottom: 12px;
+}
+.ds-card-title {
+    font-size: 0.95rem;
+    font-weight: 700;
+    color: #F1F5F9;
+    margin-bottom: 8px;
+    letter-spacing: -0.01em;
+}
+.ds-card-body {
+    font-size: 0.88rem;
+    color: #CBD5E1;
+    line-height: 1.55;
+}
+.ds-muted {
+    color: #94A3B8;
+    font-size: 0.84rem;
+}
+
+/* First action spotlight */
+.ds-first-action {
+    background: linear-gradient(135deg, rgba(16, 185, 129, 0.14), rgba(15, 23, 42, 0.92));
+    border: 1px solid rgba(16, 185, 129, 0.38);
+    border-radius: 14px;
+    padding: 16px 18px;
+    margin: 10px 0 14px 0;
+}
+.ds-first-action-label {
+    font-size: 0.70rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #6EE7B7;
+    margin-bottom: 4px;
+}
+.ds-first-action-text {
+    font-size: 1.02rem;
+    font-weight: 600;
+    color: #F8FAFC;
+    line-height: 1.45;
+}
+
+/* Badge */
+.ds-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.73rem;
+    font-weight: 600;
+    border-radius: 999px;
+    padding: 3px 10px;
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    background: rgba(30, 41, 59, 0.75);
+    color: #E2E8F0;
+    margin-right: 6px;
+}
+
+/* Timer box */
+.ds-timer-box {
+    background: radial-gradient(circle at 50% 0%, rgba(99, 102, 241, 0.22), rgba(15, 23, 42, 0.96) 72%);
+    border: 1px solid rgba(99, 102, 241, 0.38);
+    border-radius: 18px;
+    padding: 22px 18px 18px 18px;
+    text-align: center;
+    margin-bottom: 12px;
+}
+.ds-timer-status {
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    margin-bottom: 6px;
+}
+.ds-timer-digits {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 3.4rem;
+    font-weight: 700;
+    color: #FFFFFF;
+    line-height: 1.05;
+    letter-spacing: 0.02em;
+}
+.ds-timer-sub {
+    font-size: 0.78rem;
+    color: #94A3B8;
+    margin-top: 8px;
+}
+
+/* Distraction rule banner */
+.ds-distraction-rule {
+    background: rgba(245, 158, 11, 0.10);
+    border: 1px solid rgba(245, 158, 11, 0.32);
+    border-radius: 12px;
+    padding: 11px 14px;
+    font-size: 0.85rem;
+    color: #FDE68A;
+    margin-bottom: 12px;
+}
+
+/* Chat bubbles inside accountability coach */
+.ds-chat-wrap {
+    max-height: 360px;
+    overflow-y: auto;
+    padding-right: 4px;
+    margin-bottom: 10px;
+}
+.ds-chat-user {
+    background: rgba(99, 102, 241, 0.22);
+    border: 1px solid rgba(99, 102, 241, 0.35);
+    border-radius: 12px 12px 3px 12px;
+    padding: 9px 13px;
+    margin: 6px 0 6px 26px;
+    font-size: 0.86rem;
+    color: #F1F5F9;
+}
+.ds-chat-ai {
+    background: rgba(30, 41, 59, 0.82);
+    border: 1px solid rgba(148, 163, 184, 0.18);
+    border-radius: 12px 12px 12px 3px;
+    padding: 10px 13px;
+    margin: 6px 18px 6px 0;
+    font-size: 0.86rem;
+    color: #E2E8F0;
+    line-height: 1.5;
+}
+.ds-chat-role {
+    font-size: 0.67rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: #94A3B8;
+    margin-bottom: 3px;
+}
+
+/* Buttons */
+.stButton > button[kind="primary"] {
+    background: linear-gradient(135deg, #6366F1 0%, #7C3AED 100%) !important;
+    border: none !important;
+    color: #FFFFFF !important;
+    font-weight: 600 !important;
+    border-radius: 10px !important;
+    box-shadow: 0 4px 14px rgba(99, 102, 241, 0.32) !important;
+    transition: transform 0.12s ease, box-shadow 0.12s ease !important;
+}
+.stButton > button[kind="primary"]:hover {
+    transform: translateY(-1px);
+    box-shadow: 0 6px 20px rgba(99, 102, 241, 0.45) !important;
+}
+.stButton > button[kind="secondary"] {
+    background: rgba(30, 41, 59, 0.72) !important;
+    border: 1px solid rgba(148, 163, 184, 0.22) !important;
+    color: #E2E8F0 !important;
+    border-radius: 10px !important;
+    font-weight: 500 !important;
+}
+.stButton > button[kind="secondary"]:hover {
+    border-color: rgba(99, 102, 241, 0.5) !important;
+    color: #FFFFFF !important;
+}
+
+/* Tabs */
+button[data-baseweb="tab"] {
+    font-weight: 600 !important;
+    color: #94A3B8 !important;
+}
+button[data-baseweb="tab"][aria-selected="true"] {
+    color: #A5B4FC !important;
+}
+
+/* Hide Streamlit default footer/menu noise */
+#MainMenu { visibility: hidden; }
+footer { visibility: hidden; }

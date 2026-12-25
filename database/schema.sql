@@ -1,0 +1,104 @@
+-- DoneSprint SQLite Schema
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS task_analyses (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    raw_task TEXT NOT NULL,
+    extra_context TEXT DEFAULT '',
+    task_summary TEXT NOT NULL,
+    complexity TEXT NOT NULL,
+    detected_blocker TEXT NOT NULL,
+    blocker_explanation TEXT NOT NULL,
+    confidence_level REAL NOT NULL,
+    confidence_label TEXT NOT NULL,
+    recommended_intervention TEXT NOT NULL,
+    missing_information_json TEXT NOT NULL DEFAULT '[]',
+    action_steps_json TEXT NOT NULL DEFAULT '[]',
+    first_action TEXT NOT NULL,
+    estimated_time TEXT NOT NULL,
+    success_criteria TEXT NOT NULL,
+    suggested_action_tool TEXT NOT NULL DEFAULT 'none',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sprints (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    analysis_id INTEGER NULL,
+    task_name TEXT NOT NULL,
+    sprint_objective TEXT NOT NULL,
+    distraction_rule TEXT NOT NULL DEFAULT '',
+    success_criteria TEXT NOT NULL DEFAULT '',
+    detected_blocker TEXT NOT NULL DEFAULT 'Unknown or other',
+    planned_duration_sec INTEGER NOT NULL DEFAULT 900,
+    actual_duration_sec INTEGER NOT NULL DEFAULT 0,
+    start_time TEXT NOT NULL,
+    end_time TEXT NULL,
+    completed_steps INTEGER NOT NULL DEFAULT 0,
+    total_steps INTEGER NOT NULL DEFAULT 0,
+    outcome TEXT NULL,
+    reflection TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'in_progress',
+    -- status values: in_progress, paused, completed, partial, interrupted
+    source TEXT NOT NULL DEFAULT 'ai',
+    -- source values: ai, manual
+    FOREIGN KEY (analysis_id) REFERENCES task_analyses(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS sprint_steps (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sprint_id INTEGER NOT NULL,
+    step_order INTEGER NOT NULL,
+    step_text TEXT NOT NULL,
+    is_completed INTEGER NOT NULL DEFAULT 0,
+    completed_at TEXT NULL,
+    FOREIGN KEY (sprint_id) REFERENCES sprints(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS coach_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sprint_id INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    -- role values: user, assistant
+    content TEXT NOT NULL,
+    time_remaining_sec INTEGER NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (sprint_id) REFERENCES sprints(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS generated_actions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    action_type TEXT NOT NULL,
+    title TEXT NOT NULL,
+    explanation TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    file_path TEXT NOT NULL,
+    input_payload_json TEXT NOT NULL,
+    content_markdown TEXT NOT NULL,
+    approved_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS api_usage_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    feature TEXT NOT NULL,
+    model TEXT NOT NULL,
+    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    total_tokens INTEGER NOT NULL DEFAULT 0,
+    success INTEGER NOT NULL DEFAULT 1,
+    error_message TEXT NULL,
+    latency_ms INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_sprints_start_time ON sprints(start_time DESC);
+CREATE INDEX IF NOT EXISTS idx_sprints_status ON sprints(status);
+CREATE INDEX IF NOT EXISTS idx_sprints_blocker ON sprints(detected_blocker);
+CREATE INDEX IF NOT EXISTS idx_sprint_steps_sprint ON sprint_steps(sprint_id);
+CREATE INDEX IF NOT EXISTS idx_coach_messages_sprint ON coach_messages(sprint_id);
+CREATE INDEX IF NOT EXISTS idx_api_usage_created ON api_usage_logs(created_at DESC);

@@ -1,0 +1,30 @@
+Analyze the user's task and diagnose why they might be delaying it, then design a clear, realistic execution plan.
+
+Return ONLY valid JSON with these exact keys:
+{
+  "task_summary": "Concise 1-sentence restatement of the real task",
+  "complexity": "low | medium | high",
+  "detected_blocker": "One of: Lack of clarity | Overwhelming task | Distraction | Fear of failure | Low motivation | Poor time management | Resource gap | Unknown or other",
+  "blocker_explanation": "1-2 direct sentences explaining why this blocker fits the user's wording (never diagnose mentally; frame as a likely practical friction point)",
+  "confidence_level": "float between 0.0 and 1.0",
+  "confidence_label": "low | medium | high",
+  "recommended_intervention": "Specific, practical anti-procrastination tactic matched to the detected blocker",
+  "missing_information": ["0 to 3 concrete questions or details missing to execute cleanly"],
+  "action_steps": ["4 to 6 concrete, verb-first, ordered steps that move the user from zero to measurable progress"],
+  "first_action": "A single concrete micro-action the user can finish in under 3 minutes right now",
+  "estimated_time": "Realistic total estimate string, e.g. '45 minutes' or '2 hours across 3 sprints'",
+  "success_criteria": "Observable, measurable definition of done (not vague like 'feel confident')",
+  "suggested_action_tool": "One of: generate_interview_questions | create_project_readme | create_study_plan | none"
+}
+
+Match the intervention to the blocker:
+- Lack of clarity -> simplify scope and lock down the exact first deliverable.
+- Overwhelming task -> slice into small independent milestones with a tiny entry step.
+- Distraction -> introduce a strict distraction-control rule and single-window setup.
+- Fear of failure -> start with an intentionally rough, low-pressure first draft.
+- Low motivation -> create immediate momentum with a 5-minute physical starting action.
+- Poor time management -> anchor to realistic time-boxed blocks.
+- Resource gap -> pinpoint the exact missing file, doc, link, or prerequisite.
+- Unknown or other -> propose a quick 2-minute scoping check to surface the friction.
+
+Be concise and useful. Respond with JSON only.

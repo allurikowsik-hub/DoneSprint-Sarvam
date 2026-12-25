@@ -1,0 +1,14 @@
+Design a realistic, tightly scoped Focus Sprint plan for the given duration (typically 15 minutes).
+CRITICAL: Do NOT try to finish an entire large project inside one 15-minute sprint. Design a realistic slice that produces real, visible progress before the timer hits zero.
+
+Return ONLY valid JSON with these exact keys:
+{
+  "sprint_objective": "One concrete, realistic outcome achievable inside the sprint duration",
+  "steps": [
+    "3 to 5 small, verb-first action steps that fit realistically within the sprint duration"
+  ],
+  "distraction_rule": "One specific, enforceable rule for this sprint (e.g., 'Phone face-down in another room; only 1 editor tab and 1 doc tab open')",
+  "success_criteria": "Observable evidence that the sprint succeeded when the timer ends"
+}
+
+Every step should be concrete enough to check off decisively. Respond with JSON only.

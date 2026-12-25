@@ -1,0 +1,71 @@
+"""Centralized Streamlit session state management for DoneSprint."""
+
+from __future__ import annotations
+
+import os
+from typing import Any, Optional
+
+import streamlit as st
+
+from database.db import get_db
+
+NAV_PAGES: list[str] = [
+    "Overview",
+    "Task Analysis",
+    "AI Action Center",
+    "Focus Sprint",
+    "Sprint History",
+    "Productivity Insights",
+    "Settings",
+]
+
+
+def init_session_state() -> None:
+    """Initialize all persistent session_state keys once without clobbering active state."""
+    db = get_db()
+    default_minutes = int(db.get_setting("default_sprint_minutes") or os.getenv("DEFAULT_SPRINT_MINUTES", "15") or 15)
+
+    defaults: dict[str, Any] = {
+        "current_page": "Overview",
+        "pending_nav_page": None,
+        # Feature 1 & 2 state
+        "task_input_draft": "",
+        "task_context_draft": "",
+        "last_analysis": None,          # dict with TaskAnalysisResult fields + raw_task + id
+        "last_blocker_report": None,    # ProcrastinationReport dict
+        # Feature 3 state
+        "action_prefill_tool": "generate_interview_questions",
+        "action_prefill_topic": "",
+        "pending_proposal": None,       # ActionProposal dict awaiting user review/approval
+        "last_approved_action": None,   # ActionProposal dict just saved
+        # Feature 4 & 5 live sprint state
+        "active_sprint": None,          # dict storing sprint metadata, timer epochs, steps, chat
+        "sprint_prefill_task": "",
+        "sprint_prefill_blocker": "Unknown or other",
+        "sprint_prefill_hint": "",
+        "sprint_prefill_analysis_id": None,
+        "draft_sprint_plan": None,      # FocusSprintPlan dict ready to start
+        "last_sprint_summary": None,    # summary banner after reflection saved
+        # Feature 7 state
+        "cached_ai_insights": None,
+        # Settings
+        "default_sprint_minutes": max(5, min(60, default_minutes)),
+    }
+    for key, value in defaults.items():
+        if key not in st.session_state:
+            st.session_state[key] = value
+
+
+def navigate_to(page: str) -> None:
+    """Safely switch active page across Streamlit reruns (applied before sidebar widget mounts)."""
+    if page in NAV_PAGES:
+        st.session_state["pending_nav_page"] = page
+
+
+def apply_pending_navigation() -> None:
+    """Apply queued navigation target before radio widget instantiation."""
+    pending: Optional[str] = st.session_state.get("pending_nav_page")
+    if pending and pending in NAV_PAGES:
+        st.session_state["current_page"] = pending
+        st.session_state["sidebar_nav_radio"] = pending
+        st.session_state["pending_nav_page"] = None

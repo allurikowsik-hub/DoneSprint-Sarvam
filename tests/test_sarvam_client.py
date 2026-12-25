@@ -1,0 +1,121 @@
+"""Unit tests for SarvamClientService error handling, JSON extraction, and validation."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+import pytest
+
+from database.db import Database
+from services.models import TaskAnalysisResult
+from services.sarvam_client import (
+    SarvamClientService,
+    SarvamConfigError,
+    SarvamResponseError,
+    extract_json_object,
+)
+
+
+def _mock_response(content: str, prompt_tokens: int = 40, completion_tokens: int = 60):
+    return SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=content))],
+        usage=SimpleNamespace(
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=prompt_tokens + completion_tokens,
+        ),
+    )
+
+
+class _FakeChat:
+    def __init__(self, reply: str | Exception):
+        self._reply = reply
+
+    def completions_v2(self, **kwargs):
+        if isinstance(self._reply, Exception):
+            raise self._reply
+        return _mock_response(self._reply)
+
+
+class _FakeSDK:
+    def __init__(self, reply: str | Exception):
+        self.chat = _FakeChat(reply)
+
+
+def test_extract_json_with_markdown_fence():
+    raw = 'Here is the analysis:\n```json\n{"task_summary": "Study Python", "ok": true}\n```'
+    parsed = extract_json_object(raw)
+    assert parsed["task_summary"] == "Study Python"
+
+
+def test_extract_json_empty_and_invalid():
+    with pytest.raises(SarvamResponseError):
+        extract_json_object("")
+    with pytest.raises(SarvamResponseError):
+        extract_json_object("no json here at all")
+    with pytest.raises(SarvamResponseError):
+        extract_json_object("{bad json: }")
+
+
+def test_missing_api_key_raises_config_error(tmp_path):
+    db = Database(db_path=tmp_path / "t.db")
+    svc = SarvamClientService(api_key="", db=db)
+    assert svc.is_configured() is False
+    with pytest.raises(SarvamConfigError):
+        svc.chat_text([{"role": "user", "content": "hi"}])
+
+
+def test_chat_json_validates_and_logs_usage(tmp_path):
+    db = Database(db_path=tmp_path / "t.db")
+    valid_json = """
+    {
+        "task_summary": "Prepare for a Python backend interview",
+        "complexity": "high",
+        "detected_blocker": "overwhelm",
+        "blocker_explanation": "Interview prep feels huge without a narrowed topic list.",
+        "confidence_level": 82,
+        "confidence_label": "high",
+        "recommended_intervention": "Slice prep into one 15-minute topic block.",
+        "missing_information": ["Target seniority level"],
+        "action_steps": ["Pick top 3 weak topics", "Write 5 Q&A bullets", "Practice out loud"],
+        "first_action": "Write down the 3 Python topics you fear most in a blank note.",
+        "estimated_time": "2 hours across 4 sprints",
+        "success_criteria": "10 interview questions answered out loud without notes.",
+        "suggested_action_tool": "generate_interview_questions"
+    }
+    """
+    svc = SarvamClientService(api_key="test-key", db=db, sdk_client=_FakeSDK(valid_json))
+    result = svc.chat_json(
+        [{"role": "user", "content": "Python interview"}],
+        schema=TaskAnalysisResult,
+        feature="task_analysis",
+    )
+    assert result.detected_blocker == "Overwhelming task"
+    assert result.confidence_level == pytest.approx(0.82)
+    assert result.suggested_action_tool == "generate_interview_questions"
+
+    usage = db.get_api_usage_summary()
+    assert usage["total_calls"] == 1
+    assert usage["successful_calls"] == 1
+    assert usage["total_tokens"] == 100
+
+
+def test_chat_json_rejects_schema_invalid_output(tmp_path):
+    db = Database(db_path=tmp_path / "t.db")
+    svc = SarvamClientService(api_key="test-key", db=db, sdk_client=_FakeSDK('{"task_summary": "hi"}'))
+    with pytest.raises(SarvamResponseError):
+        svc.chat_json([{"role": "user", "content": "x"}], schema=TaskAnalysisResult)
+    usage = db.get_api_usage_summary()
+    assert usage["failed_calls"] == 1
+
+
+def test_api_error_translation_does_not_crash(tmp_path):
+    db = Database(db_path=tmp_path / "t.db")
+
+    class FakeAuthErr(Exception):
+        status_code = 401
+
+    svc = SarvamClientService(api_key="bad", db=db, sdk_client=_FakeSDK(FakeAuthErr("secret-key-leak")))
+    with pytest.raises(Exception) as exc_info:
+        svc.chat_text([{"role": "user", "content": "hello"}])
+    assert "401" in str(exc_info.value)
+    assert "secret-key-leak" not in str(exc_info.value)

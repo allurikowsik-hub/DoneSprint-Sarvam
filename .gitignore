@@ -1,16 +1,29 @@
-# Environment variables
+# Environment variables and secrets
 .env
-.streamlit/secrets.toml
+.env.local
+.env.*.local
+*.key
 
 # Python
-venv/
 __pycache__/
-*.pyc
-
-# Testing
+*.py[cod]
+*$py.class
+*.so
+.venv/
+venv/
+env/
 .pytest_cache/
 
-# Editor
+# Local SQLite database & generated artifacts
+data/
+*.db
+*.sqlite
+*.sqlite3
+generated/*
+!generated/.gitkeep
+
+# OS / Editor
+.DS_Store
+Thumbs.db
 .vscode/
 .idea/
-generated/

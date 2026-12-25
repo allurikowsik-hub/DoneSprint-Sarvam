@@ -268,3 +268,259 @@ class HistoryService:
             "daily_series": daily_series,
             "recent_activity": recent,
         }
+
+    # ─────────────────────────────────────────────────────────────────────
+    # Milestone 6: Persistent Multi-Step Agent Plans & Approval Audit Log
+    # ─────────────────────────────────────────────────────────────────────
+
+    def save_agent_plan(self, plan: Any) -> str:
+        """Upsert an AgentPlan header and all of its step records in SQLite."""
+        import json
+
+        now = utc_now_iso()
+        self.db.execute(
+            """
+            INSERT INTO agent_plans (
+                plan_id, goal, summary, execution_order_json, status, created_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(plan_id) DO UPDATE SET
+                goal = excluded.goal,
+                summary = excluded.summary,
+                execution_order_json = excluded.execution_order_json,
+                status = excluded.status,
+                updated_at = excluded.updated_at
+            """,
+            (
+                plan.plan_id,
+                plan.goal,
+                plan.summary,
+                json.dumps(list(plan.execution_order)),
+                plan.status,
+                plan.created_at,
+                now,
+            ),
+        )
+
+        for idx, step in enumerate(plan.steps):
+            verification_json = (
+                json.dumps(step.verification.model_dump())
+                if step.verification is not None
+                else None
+            )
+            self.db.execute(
+                """
+                INSERT INTO agent_plan_steps (
+                    plan_id, step_id, step_order, title, tool_name, rationale,
+                    arguments_json, depends_on_json, requires_approval, status,
+                    filename, saved_path, output_title, output_summary, record_id,
+                    verification_json, error, started_at, finished_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(plan_id, step_id) DO UPDATE SET
+                    step_order = excluded.step_order,
+                    title = excluded.title,
+                    tool_name = excluded.tool_name,
+                    rationale = excluded.rationale,
+                    arguments_json = excluded.arguments_json,
+                    depends_on_json = excluded.depends_on_json,
+                    requires_approval = excluded.requires_approval,
+                    status = excluded.status,
+                    filename = excluded.filename,
+                    saved_path = excluded.saved_path,
+                    output_title = excluded.output_title,
+                    output_summary = excluded.output_summary,
+                    record_id = excluded.record_id,
+                    verification_json = excluded.verification_json,
+                    error = excluded.error,
+                    started_at = excluded.started_at,
+                    finished_at = excluded.finished_at
+                """,
+                (
+                    plan.plan_id,
+                    step.step_id,
+                    idx + 1,
+                    step.title,
+                    step.tool_name,
+                    step.rationale,
+                    json.dumps(step.arguments),
+                    json.dumps(list(step.depends_on)),
+                    1 if step.requires_approval else 0,
+                    step.status,
+                    step.filename,
+                    step.saved_path,
+                    step.output_title,
+                    step.output_summary,
+                    step.record_id,
+                    verification_json,
+                    step.error,
+                    step.started_at,
+                    step.finished_at,
+                ),
+            )
+        return str(plan.plan_id)
+
+    def record_approval(
+        self,
+        plan_id: str,
+        step_id: str,
+        decision: str,
+        reason: str = "",
+    ) -> int:
+        """Persist an explicit user approval or rejection decision."""
+        return self.db.execute(
+            """
+            INSERT INTO agent_approvals (plan_id, step_id, decision, reason, decided_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (plan_id, step_id, decision, reason.strip()[:400], utc_now_iso()),
+        )
+
+    def list_agent_plans(self, limit: int = 25) -> list[dict[str, Any]]:
+        import json
+
+        rows = self.db.fetch_all(
+            "SELECT * FROM agent_plans ORDER BY created_at DESC LIMIT ?",
+            (int(limit),),
+        )
+        for row in rows:
+            row["execution_order"] = json.loads(row.get("execution_order_json") or "[]")
+            counts = self.db.fetch_one(
+                """
+                SELECT
+                    COUNT(*) AS total_steps,
+                    COALESCE(SUM(CASE WHEN status = 'verified' THEN 1 ELSE 0 END), 0) AS verified_steps,
+                    COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0) AS failed_steps
+                FROM agent_plan_steps
+                WHERE plan_id = ?
+                """,
+                (row["plan_id"],),
+            ) or {"total_steps": 0, "verified_steps": 0, "failed_steps": 0}
+            row.update(counts)
+        return rows
+
+    def get_agent_plan_detail(self, plan_id: str) -> Optional[dict[str, Any]]:
+        import json
+
+        plan = self.db.fetch_one("SELECT * FROM agent_plans WHERE plan_id = ?", (plan_id,))
+        if not plan:
+            return None
+        plan["execution_order"] = json.loads(plan.get("execution_order_json") or "[]")
+        steps = self.db.fetch_all(
+            "SELECT * FROM agent_plan_steps WHERE plan_id = ? ORDER BY step_order ASC",
+            (plan_id,),
+        )
+        for s in steps:
+            s["arguments"] = json.loads(s.get("arguments_json") or "{}")
+            s["depends_on"] = json.loads(s.get("depends_on_json") or "[]")
+            s["requires_approval"] = bool(s.get("requires_approval"))
+            s["verification"] = json.loads(s["verification_json"]) if s.get("verification_json") else None
+        plan["steps"] = steps
+        plan["approvals"] = self.db.fetch_all(
+            "SELECT * FROM agent_approvals WHERE plan_id = ? ORDER BY id ASC",
+            (plan_id,),
+        )
+        return plan
+
+    def delete_agent_plan(self, plan_id: str) -> bool:
+        existing = self.db.fetch_one("SELECT plan_id FROM agent_plans WHERE plan_id = ?", (plan_id,))
+        if not existing:
+            return False
+        self.db.execute("DELETE FROM agent_plans WHERE plan_id = ?", (plan_id,))
+        return True
+
+    # ─────────────────────────────────────────────────────────────────────
+    # Milestone 6: Relevant Historical Context Retrieval (0 AI Credits)
+    # ─────────────────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _tokenize(text: str) -> set[str]:
+        import re
+
+        stop = {
+            "the", "and", "for", "with", "that", "this", "from", "have", "need",
+            "want", "will", "into", "about", "your", "today", "tomorrow", "make",
+            "create", "build", "prepare", "start", "finish", "task", "plan", "help",
+        }
+        words = re.findall(r"[a-zA-Z0-9]{3,}", (text or "").lower())
+        return {w for w in words if w not in stop}
+
+    def retrieve_relevant_context(self, query: str, limit: int = 3) -> dict[str, list[dict[str, Any]]]:
+        """Return past analyses, finalized sprints, and agent plans related to `query`."""
+        q_tokens = self._tokenize(query)
+        if not q_tokens:
+            return {"sprints": [], "analyses": [], "agent_plans": []}
+
+        def _score(text: str) -> int:
+            return len(q_tokens & self._tokenize(text))
+
+        # Sprints
+        sprint_rows = self.db.fetch_all(
+            """
+            SELECT id, task_name, detected_blocker, status, outcome, reflection,
+                   completed_steps, total_steps, actual_duration_sec, start_time
+            FROM sprints
+            WHERE status IN ('completed', 'partial', 'interrupted')
+            ORDER BY start_time DESC
+            LIMIT 40
+            """
+        )
+        matched_sprints = sorted(
+            [(sc, r) for r in sprint_rows if (sc := _score(f"{r['task_name']} {r.get('reflection', '')}")) > 0],
+            key=lambda x: (-x[0], x[1]["start_time"]),
+        )[:limit]
+
+        # Task analyses
+        analysis_rows = self.db.fetch_all(
+            """
+            SELECT id, raw_task, task_summary, detected_blocker, first_action,
+                   recommended_intervention, created_at
+            FROM task_analyses
+            ORDER BY created_at DESC
+            LIMIT 40
+            """
+        )
+        matched_analyses = sorted(
+            [(sc, r) for r in analysis_rows if (sc := _score(f"{r['raw_task']} {r['task_summary']}")) > 0],
+            key=lambda x: (-x[0], x[1]["created_at"]),
+        )[:limit]
+
+        # Agent plans
+        plan_rows = self.list_agent_plans(limit=30)
+        matched_plans = sorted(
+            [(sc, r) for r in plan_rows if (sc := _score(f"{r['goal']} {r['summary']}")) > 0],
+            key=lambda x: (-x[0], x[1]["created_at"]),
+        )[:limit]
+
+        return {
+            "sprints": [r for _, r in matched_sprints],
+            "analyses": [r for _, r in matched_analyses],
+            "agent_plans": [r for _, r in matched_plans],
+        }
+
+    def format_context_for_prompt(self, query: str, limit: int = 3) -> str:
+        """Format concise, strictly factual past execution memory for AI prompt injection."""
+        ctx = self.retrieve_relevant_context(query, limit=limit)
+        lines: list[str] = []
+
+        for sp in ctx["sprints"]:
+            dur_min = round(int(sp.get("actual_duration_sec") or 0) / 60.0, 1)
+            ref = f" | Note: {sp['reflection'][:120]}" if sp.get("reflection") else ""
+            lines.append(
+                f"- Past sprint '{sp['task_name']}' -> {sp['status']} "
+                f"({sp['completed_steps']}/{sp['total_steps']} steps, {dur_min}m, blocker: {sp['detected_blocker']}){ref}"
+            )
+        for an in ctx["analyses"]:
+            lines.append(
+                f"- Past analysis '{an['raw_task'][:90]}' -> blocker: {an['detected_blocker']} "
+                f"(first action tried: {an['first_action'][:90]})"
+            )
+        for pl in ctx["agent_plans"]:
+            lines.append(
+                f"- Past agent plan '{pl['goal'][:90]}' -> {pl['status']} "
+                f"({pl.get('verified_steps', 0)}/{pl.get('total_steps', 0)} steps verified)"
+            )
+
+        if not lines:
+            return ""
+        return "RELEVANT PAST EXECUTION HISTORY (use to avoid repeating blockers, do not fabricate extra facts):\n" + "\n".join(lines[:6])

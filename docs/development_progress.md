@@ -36,3 +36,13 @@
 
 - Local `.env` should hold your private `SARVAM_API_KEY` when running outside this environment (excluded from Git via `.gitignore`).
 - For live multi-user cloud deployment, swap `database/db.py` to Postgres/Supabase while keeping `services/` and `app/` unchanged.
+
+## Revised Roadmap Progress (Milestones 5–9)
+
+| Milestone | Scope | Status | Notes |
+| --- | --- | --- | --- |
+| Milestone 5 | Agent Orchestration | Done | `services/tool_registry.py`, `services/agent_orchestrator.py`, `prompts/agent_planner.txt`, Multi-Step Agent Plan UI tab, 10 unit tests |
+| Milestone 6 | Persistent Memory & Sprint History | Done | `agent_plans`, `agent_plan_steps`, `agent_approvals` tables, approval audit log, deterministic memory retrieval (`HistoryService.retrieve_relevant_context` / `format_context_for_prompt`), Previous Agent Executions UI section, 37/37 tests passing |
+| Milestone 7 | Productivity Intelligence | Pending | Next milestone (not started yet) |
+| Milestone 8 | Agent Reliability & Accountability | Pending | Deferred until after Milestone 7 |
+| Milestone 9 | Final Integration, Deployment & Demo | Pending | Deferred until after Milestone 8 |

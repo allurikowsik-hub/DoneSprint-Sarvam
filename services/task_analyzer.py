@@ -43,9 +43,15 @@ class TaskAnalyzerService:
         system_prompt = load_prompt("system_prompt.txt")
         task_prompt = load_prompt("task_analysis.txt")
 
+        from services.history_service import HistoryService
+
+        memory_block = HistoryService(db=self.db).format_context_for_prompt(task, limit=3)
+
         user_payload = f"Task: {task}"
         if extra_context and extra_context.strip():
             user_payload += f"\nAdditional context / feeling: {extra_context.strip()}"
+        if memory_block:
+            user_payload += f"\n\n{memory_block}"
 
         result = self.ai.chat_json(
             messages=[

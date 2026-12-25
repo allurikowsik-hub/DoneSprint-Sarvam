@@ -38,6 +38,8 @@ def init_session_state() -> None:
         "action_prefill_topic": "",
         "pending_proposal": None,       # ActionProposal dict awaiting user review/approval
         "last_approved_action": None,   # ActionProposal dict just saved
+        # Milestone 5: Multi-step agent orchestration state
+        "agent_plan": None,             # AgentPlan dict awaiting approval / executing / verified
         # Feature 4 & 5 live sprint state
         "active_sprint": None,          # dict storing sprint metadata, timer epochs, steps, chat
         "sprint_prefill_task": "",

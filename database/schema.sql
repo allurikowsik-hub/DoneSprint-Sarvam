@@ -96,9 +96,59 @@ CREATE TABLE IF NOT EXISTS user_settings (
     updated_at TEXT NOT NULL
 );
 
+-- Milestone 6: Persistent multi-step agent execution memory & approval audit log
+CREATE TABLE IF NOT EXISTS agent_plans (
+    plan_id TEXT PRIMARY KEY,
+    goal TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    execution_order_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'awaiting_approval',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS agent_plan_steps (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    plan_id TEXT NOT NULL,
+    step_id TEXT NOT NULL,
+    step_order INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    tool_name TEXT NOT NULL,
+    rationale TEXT NOT NULL,
+    arguments_json TEXT NOT NULL DEFAULT '{}',
+    depends_on_json TEXT NOT NULL DEFAULT '[]',
+    requires_approval INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'proposed',
+    filename TEXT NULL,
+    saved_path TEXT NULL,
+    output_title TEXT NULL,
+    output_summary TEXT NULL,
+    record_id INTEGER NULL,
+    verification_json TEXT NULL,
+    error TEXT NULL,
+    started_at TEXT NULL,
+    finished_at TEXT NULL,
+    UNIQUE(plan_id, step_id),
+    FOREIGN KEY (plan_id) REFERENCES agent_plans(plan_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS agent_approvals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    plan_id TEXT NOT NULL,
+    step_id TEXT NOT NULL,
+    decision TEXT NOT NULL,
+    -- decision values: approved, rejected, approved_all
+    reason TEXT NOT NULL DEFAULT '',
+    decided_at TEXT NOT NULL,
+    FOREIGN KEY (plan_id) REFERENCES agent_plans(plan_id) ON DELETE CASCADE
+);
+
 CREATE INDEX IF NOT EXISTS idx_sprints_start_time ON sprints(start_time DESC);
 CREATE INDEX IF NOT EXISTS idx_sprints_status ON sprints(status);
 CREATE INDEX IF NOT EXISTS idx_sprints_blocker ON sprints(detected_blocker);
 CREATE INDEX IF NOT EXISTS idx_sprint_steps_sprint ON sprint_steps(sprint_id);
 CREATE INDEX IF NOT EXISTS idx_coach_messages_sprint ON coach_messages(sprint_id);
 CREATE INDEX IF NOT EXISTS idx_api_usage_created ON api_usage_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_plans_created ON agent_plans(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_plan_steps_plan ON agent_plan_steps(plan_id, step_order);
+CREATE INDEX IF NOT EXISTS idx_agent_approvals_plan ON agent_approvals(plan_id, decided_at DESC);

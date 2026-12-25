@@ -21,6 +21,11 @@ from services.action_engine import (
     ActionEngineService,
     recommend_action_for_task,
 )
+from services.agent_orchestrator import (
+    AgentOrchestratorService,
+    AgentPlan,
+    OrchestrationError,
+)
 from services.focus_sprint import (
     FocusSprintService,
     compute_elapsed_seconds,
@@ -558,10 +563,212 @@ def render_task_analysis() -> None:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
+def _step_status_badge_html(status: str) -> str:
+    styles = {
+        "proposed": ("#94A3B8", "rgba(148,163,184,0.14)", "Proposed"),
+        "approved": ("#38BDF8", "rgba(56,189,248,0.14)", "Approved"),
+        "running": ("#A5B4FC", "rgba(99,102,241,0.18)", "Running"),
+        "completed": ("#FCD34D", "rgba(245,158,11,0.14)", "Completed (Verifying)"),
+        "verified": ("#10B981", "rgba(16,185,129,0.16)", "Verified"),
+        "failed": ("#FB7185", "rgba(251,113,133,0.16)", "Failed"),
+        "rejected": ("#94A3B8", "rgba(100,116,139,0.14)", "Rejected"),
+        "skipped": ("#F59E0B", "rgba(245,158,11,0.12)", "Skipped"),
+    }
+    fg, bg, label = styles.get(status, ("#94A3B8", "rgba(148,163,184,0.14)", status.title()))
+    return (
+        f'<span class="ds-badge" style="color:{fg};background:{bg};border-color:{fg}55;">'
+        f"{html.escape(label)}</span>"
+    )
+
+
+def _render_agent_plan_tab(engine: ActionEngineService) -> None:
+    orchestrator = AgentOrchestratorService(action_engine=engine)
+    st.markdown(
+        """
+        <div class="ds-card" style="padding:14px 16px;">
+            <div class="ds-card-title">Multi-Step Execution Agent (Plan → Approve → Execute → Verify)</div>
+            <div class="ds-muted">
+                Describe an unfinished goal. DoneSprint selects registered tools, models step dependencies,
+                waits for your explicit approval before saving anything, runs steps in order, and verifies every output.
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    goal_input = st.text_area(
+        "What unfinished goal should DoneSprint plan and execute?",
+        value=st.session_state.get("action_prefill_topic", ""),
+        placeholder="e.g., Prepare me for a Python backend interview AND create a 5-day revision study plan",
+        height=88,
+        key="agent_goal_input",
+    )
+    goal_ctx = st.text_input(
+        "Optional constraints (deadline, stack, level)",
+        placeholder="e.g., Intermediate level, 45 min/day, focus on FastAPI and SQL",
+        key="agent_goal_context",
+    )
+
+    pc1, pc2 = st.columns([1.4, 1])
+    with pc1:
+        plan_clicked = st.button("Create Multi-Step Agent Plan", type="primary", use_container_width=True, key="agent_create_plan_btn")
+    with pc2:
+        if st.session_state.get("agent_plan"):
+            if st.button("Clear Current Plan", use_container_width=True, key="agent_clear_plan_btn"):
+                st.session_state["agent_plan"] = None
+                st.rerun()
+
+    if plan_clicked:
+        with st.spinner("Planning validated multi-step execution with Sarvam AI…"):
+            try:
+                plan = orchestrator.create_plan(goal_input, extra_context=goal_ctx)
+                st.session_state["agent_plan"] = plan.model_dump()
+                st.success(f"Created validated {len(plan.steps)}-step plan awaiting your approval.")
+            except (OrchestrationError, SarvamServiceError) as exc:
+                st.error(str(exc))
+
+    raw_plan = st.session_state.get("agent_plan")
+    if not raw_plan:
+        return
+
+    plan = AgentPlan.model_validate(raw_plan)
+    order_str = " → ".join(plan.execution_order)
+    st.markdown(
+        f"""
+        <div class="ds-card" style="border-color:rgba(99,102,241,0.42);margin-top:12px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px;">
+                <span class="ds-badge" style="color:#A5B4FC;border-color:#6366F155;">Plan ID: {html.escape(plan.plan_id)}</span>
+                <span class="ds-badge">Status: {html.escape(plan.status.replace('_', ' ').title())}</span>
+                <span class="ds-badge">Order: {html.escape(order_str)}</span>
+            </div>
+            <div style="font-weight:700;color:#F8FAFC;margin-bottom:4px;">{html.escape(plan.goal)}</div>
+            <div class="ds-muted">{html.escape(plan.summary)}</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    for step in plan.steps:
+        badge = _step_status_badge_html(step.status)
+        deps_txt = ", ".join(step.depends_on) if step.depends_on else "None"
+        st.markdown(
+            f"""
+            <div class="ds-card" style="padding:14px 16px;margin-bottom:8px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+                    <div style="font-weight:700;color:#F1F5F9;">{html.escape(step.step_id)} · {html.escape(step.title)}</div>
+                    <div>{badge}</div>
+                </div>
+                <div class="ds-muted" style="margin-top:5px;font-size:0.81rem;">
+                    Tool: <code>{html.escape(step.tool_name)}</code> · Depends on: <code>{html.escape(deps_txt)}</code>
+                    · Side effect: <strong>file save (approval required)</strong>
+                </div>
+                <div class="ds-card-body" style="margin-top:6px;font-size:0.85rem;">{html.escape(step.rationale)}</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        with st.expander(f"Inspect arguments & verification for {step.step_id}"):
+            st.json(step.arguments)
+            if step.verification:
+                st.write(f"**Verification:** {step.verification.summary}")
+                for chk in step.verification.checks:
+                    mark = "✅" if chk.passed else "❌"
+                    st.caption(f"{mark} `{chk.name}` — {chk.detail}")
+            if step.error:
+                st.error(step.error)
+            if step.filename and step.saved_path:
+                st.caption(f"Saved file: `generated/{step.filename}`")
+
+        if step.status == "proposed":
+            sc1, sc2, _ = st.columns([1, 1, 2])
+            if sc1.button(f"Approve {step.step_id}", key=f"ag_app_{step.step_id}", use_container_width=True):
+                plan = orchestrator.approve_step(plan, step.step_id)
+                st.session_state["agent_plan"] = plan.model_dump()
+                st.rerun()
+            if sc2.button(f"Reject {step.step_id}", key=f"ag_rej_{step.step_id}", use_container_width=True):
+                plan = orchestrator.reject_step(plan, step.step_id)
+                st.session_state["agent_plan"] = plan.model_dump()
+                st.rerun()
+
+    has_proposed = any(s.status == "proposed" for s in plan.steps)
+    has_approved = any(s.status == "approved" for s in plan.steps)
+    ac1, ac2 = st.columns(2)
+    with ac1:
+        if has_proposed:
+            if st.button("Approve All Proposed Steps", use_container_width=True, key="agent_approve_all"):
+                plan = orchestrator.approve_all_proposed(plan)
+                st.session_state["agent_plan"] = plan.model_dump()
+                st.rerun()
+    with ac2:
+        if has_approved:
+            if st.button("▶ Execute & Verify Approved Steps", type="primary", use_container_width=True, key="agent_exec_btn"):
+                with st.spinner("Executing approved steps sequentially and verifying outputs…"):
+                    updated = orchestrator.execute_approved_steps(plan)
+                    st.session_state["agent_plan"] = updated.model_dump()
+                st.rerun()
+
+
+def _render_agent_history_section(history: HistoryService) -> None:
+    st.markdown("<div style='height: 16px;'></div>", unsafe_allow_html=True)
+    st.markdown('<div class="ds-card-title">Previous Agent Executions &amp; Approval Audit Log</div>', unsafe_allow_html=True)
+    saved_plans = history.list_agent_plans(limit=15)
+    if not saved_plans:
+        st.caption("No persisted multi-step agent plans yet. Create a plan above and it will be saved automatically in SQLite.")
+        return
+
+    for row in saved_plans:
+        hdr = (
+            f"{row['plan_id']} · {row['goal'][:60]}  ·  {row['status'].upper()}  ·  "
+            f"{row.get('verified_steps', 0)}/{row.get('total_steps', 0)} verified  ·  {_format_timestamp(row['created_at'])}"
+        )
+        with st.expander(hdr):
+            detail = history.get_agent_plan_detail(row["plan_id"])
+            if not detail:
+                continue
+            st.write(f"**Summary:** {detail['summary']}")
+            st.write(f"**Execution order:** `{' → '.join(detail['execution_order'])}`")
+            for st_row in detail.get("steps", []):
+                ver_txt = ""
+                if st_row.get("verification"):
+                    ver_txt = f" — {st_row['verification'].get('summary', '')}"
+                err_txt = f" (Error: {st_row['error']})" if st_row.get("error") else ""
+                st.write(
+                    f"- **`{st_row['step_id']}`** ({st_row['tool_name']}) → **{st_row['status'].upper()}**{ver_txt}{err_txt}"
+                )
+            if detail.get("approvals"):
+                st.markdown("**Approval Audit Log:**")
+                for ap in detail["approvals"]:
+                    st.caption(
+                        f"• `{ap['step_id']}` → **{ap['decision']}** at {_format_timestamp(ap['decided_at'])}"
+                        + (f" ({ap['reason']})" if ap.get("reason") else "")
+                    )
+            bc1, bc2 = st.columns([1.4, 1])
+            with bc1:
+                if st.button("Load Plan into Workspace", key=f"ag_hist_load_{row['plan_id']}", use_container_width=True):
+                    st.session_state["agent_plan"] = {
+                        "plan_id": detail["plan_id"],
+                        "goal": detail["goal"],
+                        "summary": detail["summary"],
+                        "steps": detail["steps"],
+                        "execution_order": detail["execution_order"],
+                        "status": detail["status"],
+                        "created_at": detail["created_at"],
+                    }
+                    st.rerun()
+            with bc2:
+                if st.button("Delete Plan Record", key=f"ag_hist_del_{row['plan_id']}", use_container_width=True):
+                    history.delete_agent_plan(row["plan_id"])
+                    if (st.session_state.get("agent_plan") or {}).get("plan_id") == row["plan_id"]:
+                        st.session_state["agent_plan"] = None
+                    st.success("Deleted persisted agent plan record.")
+                    st.rerun()
+
+
 def render_action_center() -> None:
     _page_header(
         "AI Action Center",
-        "Generate concrete starter deliverables with validated tools. Nothing is saved until you explicitly review and approve.",
+        "Run validated multi-step agent plans or draft single deliverables. Nothing executes or saves until you approve.",
     )
     _render_missing_key_banner()
 
@@ -569,7 +776,13 @@ def render_action_center() -> None:
     tools = engine.list_tools()
     tool_names = [t.name for t in tools]
 
-    tab_create, tab_saved = st.tabs(["Draft New Deliverable", "Saved Deliverables"])
+    tab_agent, tab_create, tab_saved = st.tabs(
+        ["Multi-Step Agent Plan", "Draft New Deliverable", "Saved Deliverables"]
+    )
+
+    with tab_agent:
+        _render_agent_plan_tab(engine)
+        _render_agent_history_section(HistoryService())
 
     with tab_create:
         # Tool selector cards

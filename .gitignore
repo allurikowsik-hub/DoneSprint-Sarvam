@@ -1,0 +1,15 @@
+# Environment variables
+.env
+.streamlit/secrets.toml
+
+# Python
+venv/
+__pycache__/
+*.pyc
+
+# Testing
+.pytest_cache/
+
+# Editor
+.vscode/
+.idea/

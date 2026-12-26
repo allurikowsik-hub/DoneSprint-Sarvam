@@ -148,6 +148,29 @@ class DocumentExtractionResult(BaseModel):
     is_partial: bool = False
 
 
+class DocumentToolRecommendation(BaseModel):
+    """A DoneSprint tool (or focus_sprint) recommended from a parsed document."""
+
+    tool_name: str
+    reason: str
+
+
+class DocumentActionBrief(BaseModel):
+    """Structured AI understanding of an uploaded document with tool & plan recommendations."""
+
+    title: str = Field(..., min_length=2, max_length=180)
+    document_type: str = Field(default="assignment", max_length=60)
+    plain_summary: str = Field(..., min_length=10, max_length=800)
+    deadline: str = Field(default="", max_length=120)
+    key_requirements: list[str] = Field(default_factory=list, max_length=8)
+    likely_blocker: str = Field(default="Overwhelming task", max_length=80)
+    recommended_tools: list[DocumentToolRecommendation] = Field(default_factory=list, max_length=4)
+    suggested_agent_goal: str = Field(..., min_length=10, max_length=500)
+    suggested_sprint_task: str = Field(..., min_length=5, max_length=240)
+    first_action: str = Field(..., min_length=5, max_length=280)
+    estimated_total_time: str = Field(default="1-2 hours", max_length=80)
+
+
 def compute_sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -789,6 +812,86 @@ class DocumentService:
         except Exception as exc:
             friendly = self.ai.translate_error(exc)
             raise SarvamServiceError(friendly) from exc
+
+    def analyze_document_for_execution(
+        self,
+        extraction: DocumentExtractionResult | dict[str, Any],
+    ) -> DocumentActionBrief:
+        """Understand extracted document text via Sarvam-105B and recommend tools & next actions.
+
+        Purely advisory: never executes tools or marks the extraction confirmed.
+        """
+        from services.models import ALLOWED_BLOCKERS, normalize_blocker
+
+        data = extraction.model_dump() if hasattr(extraction, "model_dump") else dict(extraction)
+        filename = str(data.get("filename") or "document").strip()
+        raw_text = str(data.get("extracted_text") or "").strip()
+        structured = data.get("structured_data") or {}
+        if isinstance(structured, str):
+            try:
+                structured = json.loads(structured)
+            except json.JSONDecodeError:
+                structured = {}
+
+        if not raw_text and not structured:
+            raise DocumentValidationError("No extracted document content to analyze yet.")
+
+        content_for_llm = raw_text[:4500]
+        if structured and data.get("extraction_type") == "extract":
+            content_for_llm = json.dumps(structured, indent=2, ensure_ascii=False)[:4500]
+
+        allowed_tool_ids = {
+            "generate_interview_questions",
+            "create_project_readme",
+            "create_study_plan",
+            "focus_sprint",
+        }
+
+        system_msg = (
+            "You are DoneSprint's document-to-execution analyst. "
+            "Read the uploaded document and turn it into a clear, actionable brief. "
+            "Return ONLY valid JSON matching the exact schema requested. "
+            "Never execute code or fabricate deadlines/facts that are not in the document.\n\n"
+            "Available DoneSprint tools to recommend (pick ONLY from these IDs):\n"
+            "- generate_interview_questions: Practice viva, exam, or technical interview questions.\n"
+            "- create_project_readme: Draft a structured project README / submission overview.\n"
+            "- create_study_plan: Build a step-by-step study/revision/completion schedule.\n"
+            "- focus_sprint: Start a realistic 15-minute focused work session on the first slice.\n\n"
+            f"Allowed likely_blocker values: {', '.join(ALLOWED_BLOCKERS)}.\n"
+            "JSON keys required: title, document_type, plain_summary, deadline, "
+            "key_requirements (list of 2-6 strings), likely_blocker, "
+            "recommended_tools (list of {tool_name, reason} using ONLY allowed tool IDs), "
+            "suggested_agent_goal (1 crisp sentence for a multi-step tool plan), "
+            "suggested_sprint_task (1 realistic 15-min starting slice), "
+            "first_action (1 tiny step under 3 minutes), estimated_total_time."
+        )
+        user_msg = f"FILENAME: {filename}\n\nEXTRACTED CONTENT:\n{content_for_llm}"
+
+        brief = self.ai.chat_json(
+            messages=[
+                {"role": "system", "content": system_msg},
+                {"role": "user", "content": user_msg},
+            ],
+            schema=DocumentActionBrief,
+            feature="doc_ai_understand",
+            temperature=0.25,
+            max_tokens=900,
+        )
+        # Filter strictly to real allowlisted tool IDs and normalize blocker
+        clean_tools = [t for t in brief.recommended_tools if t.tool_name in allowed_tool_ids]
+        if not clean_tools:
+            clean_tools = [
+                DocumentToolRecommendation(
+                    tool_name="focus_sprint",
+                    reason="Break the first requirement into a realistic 15-minute execution sprint.",
+                )
+            ]
+        return brief.model_copy(
+            update={
+                "recommended_tools": clean_tools,
+                "likely_blocker": normalize_blocker(brief.likely_blocker),
+            }
+        )
 
     def mark_extraction_confirmed(
         self,

@@ -199,3 +199,44 @@ def test_parse_zip_first_and_blocks_fallback(tmp_path: Path):
     assert ext.page_count == 1
 
 
+def test_analyze_document_for_execution_filters_tools_and_normalizes_blocker(tmp_path: Path):
+    from services.document_service import DocumentActionBrief, DocumentToolRecommendation
+
+    db = Database(tmp_path / "brief.db")
+    ai = MagicMock(spec=SarvamClientService)
+    ai.chat_json.return_value = DocumentActionBrief(
+        title="Situational Learning Assignment",
+        document_type="assignment",
+        plain_summary="Analyze two real-world leadership scenarios and submit a structured report with reflections.",
+        deadline="30 Dec 2026",
+        key_requirements=["Case study 1 analysis", "Case study 2 analysis", "README overview"],
+        likely_blocker="feels huge and overwhelming",
+        recommended_tools=[
+            DocumentToolRecommendation(tool_name="create_study_plan", reason="Breaks the assignment into daily chunks."),
+            DocumentToolRecommendation(tool_name="rm_rf_everything", reason="Hallucinated unsafe tool"),
+            DocumentToolRecommendation(tool_name="create_project_readme", reason="Drafts the submission overview."),
+        ],
+        suggested_agent_goal="Create a study plan and submission README for the Situational Learning Assignment.",
+        suggested_sprint_task="Outline Case study 1 key points",
+        first_action="Create a blank document and paste the 3 section headings.",
+        estimated_total_time="2-3 hours",
+    )
+    svc = DocumentService(ai_client=ai, db=db, uploads_dir=tmp_path / "uploads")
+    brief = svc.analyze_document_for_execution(
+        {
+            "filename": "Situational_Learning_Assignment.pdf",
+            "extraction_type": "parse",
+            "extracted_text": "# Situational Learning Assignment\nCase study 1...\nCase study 2...",
+        }
+    )
+    assert brief.title == "Situational Learning Assignment"
+    tool_names = [t.tool_name for t in brief.recommended_tools]
+    assert tool_names == ["create_study_plan", "create_project_readme"]
+    assert "rm_rf_everything" not in tool_names
+    assert brief.likely_blocker == "Overwhelming task"
+
+    with pytest.raises(DocumentValidationError, match="No extracted document content"):
+        svc.analyze_document_for_execution({"filename": "empty.pdf", "extracted_text": ""})
+
+
+

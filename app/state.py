@@ -48,6 +48,7 @@ def init_session_state() -> None:
         # Milestone 13: Sarvam Vision Document AI state
         "active_doc_job": None,         # DocumentJobStatus dict currently being tracked
         "last_doc_extraction": None,    # DocumentExtractionResult dict awaiting user review
+        "last_doc_brief": None,         # DocumentActionBrief dict derived by Sarvam-105B
         "doc_task_prompt_draft": "",    # Editable task prompt derived from reviewed extraction
         "doc_source_reference": "",     # Preserved source doc reference attached to tasks/plans
         # Milestone 15: Sarvam Prism advisory decision state

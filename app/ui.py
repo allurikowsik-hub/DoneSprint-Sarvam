@@ -858,6 +858,7 @@ def _render_document_upload_panel() -> None:
                             )
                         st.session_state["active_doc_job"] = job.model_dump()
                         st.session_state["last_doc_extraction"] = None
+                        st.session_state["last_doc_brief"] = None
                         st.success(f"Submitted {operation} job `{job.job_id}` (status: {job.status}).")
                     except (DocumentValidationError, SarvamServiceError) as exc:
                         st.error(str(exc))
@@ -886,6 +887,7 @@ def _render_document_upload_panel() -> None:
                         if updated.status in ("completed", "partially_completed"):
                             ext = doc_svc.fetch_and_save_result(updated.job_id, output_format=out_fmt)
                             st.session_state["last_doc_extraction"] = ext.model_dump()
+                            st.session_state["last_doc_brief"] = None
                             st.session_state["doc_task_prompt_draft"] = build_task_prompt_from_extraction(ext)
                         st.rerun()
                     except (DocumentValidationError, SarvamServiceError) as exc:
@@ -898,6 +900,7 @@ def _render_document_upload_panel() -> None:
                         if updated.status in ("completed", "partially_completed"):
                             ext = doc_svc.fetch_and_save_result(updated.job_id, output_format=out_fmt)
                             st.session_state["last_doc_extraction"] = ext.model_dump()
+                            st.session_state["last_doc_brief"] = None
                             st.session_state["doc_task_prompt_draft"] = build_task_prompt_from_extraction(ext)
                         elif updated.status in ("failed", "rejected", "timed_out"):
                             st.error(updated.error_message or f"Document job ended with status: {updated.status}.")
@@ -908,65 +911,179 @@ def _render_document_upload_panel() -> None:
                 st.session_state["active_doc_job"] = None
                 st.rerun()
 
-        # Review & explicit confirmation card
+        # Review, AI understanding, tool recommendation & explicit action handoff
         ext_data = st.session_state.get("last_doc_extraction")
         if ext_data:
             if ext_data.get("is_partial"):
                 st.warning("This document job completed partially. Review carefully for missing pages before confirming.")
             st.markdown(
                 f"""
-                <div class="ds-card" style="border-color:rgba(16,185,129,0.40);margin-top:8px;">
-                    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
-                        <span class="ds-badge" style="color:#6EE7B7;border-color:#10B98155;">{html.escape(ext_data['source_reference'])}</span>
+                <div class="ds-card" style="border-color:rgba(16,185,129,0.40);margin-top:8px;padding:12px 14px;">
+                    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                        <span class="ds-badge" style="color:#6EE7B7;border-color:#10B98155;">Parsed ✓ {html.escape(ext_data['source_reference'])}</span>
                         <span class="ds-badge">{ext_data.get('page_count', 0)} page(s) · {html.escape(ext_data['output_format'].upper())}</span>
                     </div>
                 </div>
                 """,
                 unsafe_allow_html=True,
             )
-            if ext_data.get("extraction_type") == "extract" and ext_data.get("structured_data"):
-                st.json(ext_data["structured_data"])
-            else:
-                st.text_area(
-                    "Extracted document text (read-only preview)",
-                    value=ext_data.get("extracted_text", ""),
-                    height=150,
-                    disabled=True,
-                    key="doc_ai_preview_text",
-                )
-            st.download_button(
-                "Download Extracted Output",
-                data=ext_data.get("extracted_text", ""),
-                file_name=f"{ext_data['filename']}.{ext_data.get('output_format', 'md')}",
-                mime="application/json" if ext_data.get("output_format") == "json" else "text/plain",
-                key="doc_ai_dl_ext",
-            )
 
-            edited_prompt = st.text_area(
-                "Review & edit task prompt generated from this document (required before action):",
-                value=st.session_state.get("doc_task_prompt_draft", ""),
-                height=90,
-                key="doc_ai_prompt_editor",
-            )
-            ec1, ec2 = st.columns(2)
-            if ec1.button("✓ Confirm & Use in Task Analysis ↓", type="primary", use_container_width=True, key="doc_ai_send_ta"):
-                clean_p = edited_prompt.strip()
-                if clean_p:
+            # Primary intelligent step: turn raw parsed text into understanding + tool recommendations
+            if st.button(
+                "🧠 Understand Document & Recommend Tools / Plan",
+                type="primary",
+                use_container_width=True,
+                key="doc_ai_understand_btn",
+            ):
+                with st.spinner("Reading parsed document with Sarvam-105B and matching DoneSprint tools…"):
+                    try:
+                        brief = doc_svc.analyze_document_for_execution(ext_data)
+                        st.session_state["last_doc_brief"] = brief.model_dump()
+                        st.session_state["doc_task_prompt_draft"] = brief.suggested_agent_goal
+                        st.rerun()
+                    except (DocumentValidationError, SarvamServiceError) as exc:
+                        st.error(str(exc))
+
+            brief_data = st.session_state.get("last_doc_brief")
+            if brief_data:
+                reqs_html = "".join(
+                    f"<li style='margin-bottom:4px;color:#E2E8F0;font-size:0.86rem;'>{html.escape(r)}</li>"
+                    for r in (brief_data.get("key_requirements") or [])
+                )
+                tools_html = "".join(
+                    f"<div style='margin-bottom:6px;'><span class='ds-badge' style='color:#A5B4FC;border-color:#6366F155;'>"
+                    f"{html.escape(t['tool_name'])}</span> "
+                    f"<span style='color:#CBD5E1;font-size:0.84rem;'>{html.escape(t['reason'])}</span></div>"
+                    for t in (brief_data.get("recommended_tools") or [])
+                )
+                deadline_badge = (
+                    f"<span class='ds-badge' style='color:#FCD34D;border-color:#F59E0B55;'>Deadline: {html.escape(brief_data['deadline'])}</span>"
+                    if brief_data.get("deadline")
+                    else ""
+                )
+                st.markdown(
+                    f"""
+                    <div class="ds-card" style="border-color:rgba(99,102,241,0.45);margin-top:8px;">
+                        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+                            <span class="ds-badge" style="color:#A5B4FC;border-color:#6366F155;">{html.escape(str(brief_data.get('document_type', 'document')).title())}</span>
+                            <span class="ds-badge">Blocker: {html.escape(brief_data.get('likely_blocker', 'Overwhelming task'))}</span>
+                            <span class="ds-badge">Est. {html.escape(brief_data.get('estimated_total_time', '1-2 hours'))}</span>
+                            {deadline_badge}
+                        </div>
+                        <div style="font-size:1.05rem;font-weight:700;color:#F8FAFC;margin-bottom:5px;">{html.escape(brief_data.get('title', ''))}</div>
+                        <div class="ds-card-body" style="margin-bottom:8px;">{html.escape(brief_data.get('plain_summary', ''))}</div>
+                        <div style="font-weight:600;color:#CBD5E1;font-size:0.84rem;margin-bottom:4px;">Key Requirements Detected</div>
+                        <ul style="padding-left:18px;margin:0 0 10px 0;">{reqs_html}</ul>
+                        <div style="font-weight:600;color:#CBD5E1;font-size:0.84rem;margin-bottom:4px;">Recommended DoneSprint Tools</div>
+                        <div style="margin-bottom:10px;">{tools_html}</div>
+                        <div class="ds-first-action" style="margin:0;">
+                            <div class="ds-first-action-label">Start Here — First Action (&lt; 3 Min)</div>
+                            <div class="ds-first-action-text">{html.escape(brief_data.get('first_action', ''))}</div>
+                        </div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+
+                ab1, ab2, ab3 = st.columns(3)
+                if ab1.button("🤖 Build Agent Plan →", type="primary", use_container_width=True, key="doc_ai_build_plan_btn"):
+                    with st.spinner("Creating validated multi-step Agent Plan grounded in this document…"):
+                        try:
+                            orchestrator = AgentOrchestratorService()
+                            doc_ctx = (
+                                f"Source document: {ext_data['filename']} ({ext_data['source_reference']}). "
+                                f"Summary: {brief_data.get('plain_summary', '')}. "
+                                f"Deadline: {brief_data.get('deadline', 'none specified')}. "
+                                f"Requirements: {'; '.join(brief_data.get('key_requirements') or [])}."
+                            )
+                            plan = orchestrator.create_plan(
+                                goal=brief_data["suggested_agent_goal"],
+                                extra_context=doc_ctx,
+                            )
+                            doc_svc.mark_extraction_confirmed(
+                                int(ext_data["extraction_id"]),
+                                linked_plan_id=plan.plan_id,
+                            )
+                            ext_data["confirmed_by_user"] = True
+                            st.session_state["last_doc_extraction"] = ext_data
+                            st.session_state["agent_plan"] = plan.model_dump()
+                            st.session_state["action_prefill_topic"] = brief_data["suggested_agent_goal"]
+                            st.session_state["doc_source_reference"] = ext_data["source_reference"]
+                            navigate_to("AI Action Center")
+                            st.rerun()
+                        except (OrchestrationError, SarvamServiceError) as exc:
+                            st.error(str(exc))
+
+                if ab2.button("⏱ Start 15m Sprint →", use_container_width=True, key="doc_ai_start_sprint_btn"):
                     doc_svc.mark_extraction_confirmed(int(ext_data["extraction_id"]))
-                    st.session_state["task_input_draft"] = clean_p
-                    st.session_state["ta_task_textarea"] = clean_p
-                    st.session_state["doc_source_reference"] = ext_data["source_reference"]
                     ext_data["confirmed_by_user"] = True
                     st.session_state["last_doc_extraction"] = ext_data
-                    st.rerun()
-            if ec2.button("✓ Confirm & Send to Agent Plan →", use_container_width=True, key="doc_ai_send_agent"):
-                clean_p = edited_prompt.strip()
-                if clean_p:
-                    doc_svc.mark_extraction_confirmed(int(ext_data["extraction_id"]))
-                    st.session_state["action_prefill_topic"] = clean_p
+                    st.session_state["sprint_prefill_task"] = brief_data.get("suggested_sprint_task") or brief_data.get("title", "")
+                    st.session_state["sprint_prefill_blocker"] = brief_data.get("likely_blocker", "Overwhelming task")
+                    st.session_state["sprint_prefill_hint"] = (
+                        f"From {ext_data['filename']}. First action: {brief_data.get('first_action', '')}. "
+                        f"Requirements: {'; '.join((brief_data.get('key_requirements') or [])[:3])}"
+                    )
                     st.session_state["doc_source_reference"] = ext_data["source_reference"]
-                    navigate_to("AI Action Center")
+                    navigate_to("Focus Sprint")
                     st.rerun()
+
+                if ab3.button("📋 Full Analysis ↓", use_container_width=True, key="doc_ai_fill_ta_btn"):
+                    doc_svc.mark_extraction_confirmed(int(ext_data["extraction_id"]))
+                    ext_data["confirmed_by_user"] = True
+                    st.session_state["last_doc_extraction"] = ext_data
+                    prompt_val = brief_data.get("suggested_agent_goal") or st.session_state.get("doc_task_prompt_draft", "")
+                    st.session_state["task_input_draft"] = prompt_val
+                    st.session_state["ta_task_textarea"] = prompt_val
+                    st.session_state["task_context_draft"] = (
+                        f"From {ext_data['filename']}. Requirements: {'; '.join((brief_data.get('key_requirements') or [])[:4])}"
+                    )
+                    st.session_state["doc_source_reference"] = ext_data["source_reference"]
+                    st.rerun()
+
+            if st.toggle("Inspect raw parsed output, download, or edit manual prompt", value=(brief_data is None), key="doc_ai_show_raw"):
+                if ext_data.get("extraction_type") == "extract" and ext_data.get("structured_data"):
+                    st.json(ext_data["structured_data"])
+                else:
+                    st.text_area(
+                        "Extracted document text (read-only preview)",
+                        value=ext_data.get("extracted_text", ""),
+                        height=140,
+                        disabled=True,
+                        key="doc_ai_preview_text",
+                    )
+                st.download_button(
+                    "Download Extracted Output",
+                    data=ext_data.get("extracted_text", ""),
+                    file_name=f"{ext_data['filename']}.{ext_data.get('output_format', 'md')}",
+                    mime="application/json" if ext_data.get("output_format") == "json" else "text/plain",
+                    key="doc_ai_dl_ext",
+                )
+                edited_prompt = st.text_area(
+                    "Manual task prompt (editable before sending):",
+                    value=st.session_state.get("doc_task_prompt_draft", ""),
+                    height=80,
+                    key="doc_ai_prompt_editor",
+                )
+                ec1, ec2 = st.columns(2)
+                if ec1.button("✓ Confirm & Use in Task Analysis ↓", use_container_width=True, key="doc_ai_send_ta"):
+                    clean_p = edited_prompt.strip()
+                    if clean_p:
+                        doc_svc.mark_extraction_confirmed(int(ext_data["extraction_id"]))
+                        st.session_state["task_input_draft"] = clean_p
+                        st.session_state["ta_task_textarea"] = clean_p
+                        st.session_state["doc_source_reference"] = ext_data["source_reference"]
+                        ext_data["confirmed_by_user"] = True
+                        st.session_state["last_doc_extraction"] = ext_data
+                        st.rerun()
+                if ec2.button("✓ Confirm & Send to Agent Plan →", use_container_width=True, key="doc_ai_send_agent"):
+                    clean_p = edited_prompt.strip()
+                    if clean_p:
+                        doc_svc.mark_extraction_confirmed(int(ext_data["extraction_id"]))
+                        st.session_state["action_prefill_topic"] = clean_p
+                        st.session_state["doc_source_reference"] = ext_data["source_reference"]
+                        navigate_to("AI Action Center")
+                        st.rerun()
 
         # Recent stored extractions
         recent_docs = doc_svc.list_recent_extractions(limit=5)

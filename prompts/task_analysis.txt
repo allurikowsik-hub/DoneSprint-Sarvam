@@ -14,7 +14,7 @@ Return ONLY valid JSON with these exact keys:
   "first_action": "A single concrete micro-action the user can finish in under 3 minutes right now",
   "estimated_time": "Realistic total estimate string, e.g. '45 minutes' or '2 hours across 3 sprints'",
   "success_criteria": "Observable, measurable definition of done (not vague like 'feel confident')",
-  "suggested_action_tool": "One of: generate_interview_questions | create_project_readme | create_study_plan | none"
+  "suggested_action_tool": "One of: generate_interview_questions | create_project_readme | create_study_plan | create_action_guide | none"
 }
 
 Match the intervention to the blocker:

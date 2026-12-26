@@ -7,13 +7,14 @@ import pytest
 from services.tool_registry import ToolRegistryError, get_tool_registry
 
 
-def test_default_registry_contains_all_three_tools():
+def test_default_registry_contains_all_four_tools():
     reg = get_tool_registry()
     names = {t.name for t in reg.list_tools()}
     assert names == {
         "generate_interview_questions",
         "create_project_readme",
         "create_study_plan",
+        "create_action_guide",
     }
     for t in reg.list_tools():
         assert t.side_effect is True
@@ -37,6 +38,12 @@ def test_registry_validates_pydantic_args():
     assert clean["experience_level"] == "Intermediate"
     assert clean["question_count"] == 5
 
+    guide_clean = reg.validate_args(
+        "create_action_guide",
+        {"document_title": "Backend Resume", "task_goal": "Refine resume into coherent career narrative"},
+    )
+    assert guide_clean["document_type"] == "General Document"
+
     with pytest.raises(ToolRegistryError):
         reg.validate_args("generate_interview_questions", {"role_or_topic": "x", "question_count": 999})
 
@@ -46,6 +53,7 @@ def test_describe_for_llm_includes_tools_and_schemas():
     assert "generate_interview_questions" in text
     assert "create_project_readme" in text
     assert "create_study_plan" in text
+    assert "create_action_guide" in text
     assert "requires user approval: True" in text
 
 
@@ -97,3 +105,30 @@ def test_verifiers_pass_and_catch_incomplete_or_leaked_outputs(tmp_path):
 
     sp_bad = "# Notes\n\nSome random paragraphs talking about Python concepts with no structured days or checkpoints.\n"
     assert reg.verify_output("create_study_plan", sp_file, sp_bad).verified is False
+
+    # 4. Document action guide: valid vs misaligned/unstructured
+    ag_file = tmp_path / "resume_guide.md"
+    ag_good = (
+        "# Backend Resume Refinement Guide\n\n"
+        "## Executive Summary\nLead with measurable backend impact and Python/SQL systems.\n\n"
+        "## Section-by-Section Rewrites\n"
+        "- Built REST APIs handling [X] requests/day using FastAPI and PostgreSQL.\n"
+        "- Reduced query latency by [Y]% via composite indexing.\n\n"
+        "## First 15-Minute Starter Drill\n"
+        "Rewrite your top 2 project bullets with action verbs and verified outcomes.\n"
+    )
+    ag_file.write_text(ag_good, encoding="utf-8")
+    assert reg.verify_output(
+        "create_action_guide",
+        ag_file,
+        ag_good,
+        {"document_title": "Backend Resume", "task_goal": "Refine resume narrative"},
+    ).verified is True
+
+    ag_bad = "# Draft\n\nA generic unrelated paragraph without structure or matching content whatsoever here today.\n"
+    assert reg.verify_output(
+        "create_action_guide",
+        ag_file,
+        ag_bad,
+        {"document_title": "Backend Resume", "task_goal": "Refine resume narrative"},
+    ).verified is False

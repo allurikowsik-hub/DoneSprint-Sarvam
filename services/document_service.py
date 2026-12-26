@@ -844,6 +844,7 @@ class DocumentService:
             "generate_interview_questions",
             "create_project_readme",
             "create_study_plan",
+            "create_action_guide",
             "focus_sprint",
         }
 
@@ -853,6 +854,7 @@ class DocumentService:
             "Return ONLY valid JSON matching the exact schema requested. "
             "Never execute code or fabricate deadlines/facts that are not in the document.\n\n"
             "Available DoneSprint tools to recommend (pick ONLY from these IDs):\n"
+            "- create_action_guide: Draft a refinement guide, career narrative outline, assignment breakdown, or rewrite checklist for resumes, assignments, reports, essays, or general documents.\n"
             "- generate_interview_questions: Practice viva, exam, or technical interview questions.\n"
             "- create_project_readme: Draft a structured project README / submission overview.\n"
             "- create_study_plan: Build a step-by-step study/revision/completion schedule.\n"

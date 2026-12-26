@@ -119,3 +119,58 @@ def test_api_error_translation_does_not_crash(tmp_path):
         svc.chat_text([{"role": "user", "content": "hello"}])
     assert "401" in str(exc_info.value)
     assert "secret-key-leak" not in str(exc_info.value)
+
+
+def test_extract_json_handles_think_tags_nested_fences_and_raw_newlines():
+    # 1. <think> block + outer fence + inner fenced code block inside content_markdown
+    raw_nested = (
+        "<think>Planning the resume guide carefully...</think>\n"
+        "```json\n"
+        '{"title": "Guide", "explanation": "ok", "suggested_filename": "guide.md", '
+        '"content_markdown": "# Guide\\n```python\\nprint(1)\\n```\\nDone"}\n'
+        "```"
+    )
+    parsed = extract_json_object(raw_nested)
+    assert parsed["title"] == "Guide"
+    assert "```python" in parsed["content_markdown"]
+
+    # 2. Valid outer JSON containing an inner ```json block (must NOT hijack outer JSON)
+    raw_inner_json = (
+        '{"title": "API", "explanation": "ok", "suggested_filename": "api.md", '
+        '"content_markdown": "Example:\\n```json\\n{\\"inner\\": true}\\n```\\nEnd"}'
+    )
+    parsed_inner = extract_json_object(raw_inner_json)
+    assert parsed_inner["title"] == "API"
+    assert parsed_inner["suggested_filename"] == "api.md"
+
+    # 3. Literal unescaped newline inside JSON string value (handled via strict=False)
+    raw_newline = '{"title": "Resume Guide",\n"content_markdown": "# Line 1\nLine 2"}'
+    parsed_nl = extract_json_object(raw_newline)
+    assert parsed_nl["title"] == "Resume Guide"
+    assert "Line 2" in parsed_nl["content_markdown"]
+
+
+def test_chat_json_surfaces_length_truncation_honestly(tmp_path):
+    class _TruncatedChat:
+        def completions_v2(self, **kwargs):
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        finish_reason="length",
+                        message=SimpleNamespace(content='{"task_summary": "cut off'),
+                    )
+                ],
+                usage=SimpleNamespace(prompt_tokens=20, completion_tokens=1600, total_tokens=1620),
+            )
+
+    class _TruncatedSDK:
+        def __init__(self):
+            self.chat = _TruncatedChat()
+
+    db = Database(db_path=tmp_path / "t.db")
+    svc = SarvamClientService(api_key="test-key", db=db, sdk_client=_TruncatedSDK())
+    with pytest.raises(SarvamResponseError) as exc_info:
+        svc.chat_json([{"role": "user", "content": "x"}], schema=TaskAnalysisResult)
+    assert "cut off" in str(exc_info.value).lower()
+    assert "token limit" in str(exc_info.value).lower()
+

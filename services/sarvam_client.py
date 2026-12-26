@@ -55,35 +55,50 @@ def load_prompt(filename: str) -> str:
 
 
 def extract_json_object(raw_text: str) -> dict[str, Any]:
-    """Extract a JSON object from raw model output, handling markdown fences."""
+    """Extract a JSON object from raw model output, handling fences, <think> tags, and raw newlines."""
     if not raw_text or not raw_text.strip():
         raise SarvamResponseError("Sarvam AI returned an empty response. Please try again.")
 
     text = raw_text.strip()
+    # Strip reasoning blocks if the model emits them before JSON
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE).strip()
 
-    # Strip ```json ... ``` or ``` ... ``` fences if present
-    fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.DOTALL | re.IGNORECASE)
+    def _try_parse(candidate: str) -> Optional[dict[str, Any]]:
+        for strict_mode in (True, False):
+            try:
+                parsed = json.loads(candidate, strict=strict_mode)
+                if isinstance(parsed, dict):
+                    return parsed
+                raise SarvamResponseError("AI response JSON was not an object as expected.")
+            except json.JSONDecodeError:
+                continue
+        return None
+
+    # First try parsing as-is so inner ```json ... ``` blocks inside content_markdown never hijack valid outer JSON
+    if text.startswith("{") and text.endswith("}"):
+        direct = _try_parse(text)
+        if direct is not None:
+            return direct
+
+    # Strip outer ```json ... ``` or ``` ... ``` fences using greedy match so inner code blocks stay intact
+    fenced = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, flags=re.DOTALL | re.IGNORECASE)
     if fenced:
         text = fenced.group(1).strip()
 
-    # Direct parse attempt
-    try:
-        parsed = json.loads(text)
-        if isinstance(parsed, dict):
-            return parsed
-        raise SarvamResponseError("AI response JSON was not an object as expected.")
-    except json.JSONDecodeError:
-        pass
+    direct = _try_parse(text)
+    if direct is not None:
+        return direct
 
     # Fallback: slice from first '{' to last '}'
     start = text.find("{")
     end = text.rfind("}")
     if start != -1 and end != -1 and end > start:
         candidate = text[start : end + 1]
+        sliced = _try_parse(candidate)
+        if sliced is not None:
+            return sliced
         try:
-            parsed = json.loads(candidate)
-            if isinstance(parsed, dict):
-                return parsed
+            json.loads(candidate, strict=False)
         except json.JSONDecodeError as exc:
             raise SarvamResponseError(
                 f"AI returned malformed JSON that could not be parsed ({exc.msg}). Please retry."
@@ -358,6 +373,12 @@ class SarvamClientService:
                 max_tokens=max_tokens,
                 json_mode=True,
             )
+            choices = getattr(response, "choices", None) or []
+            finish_reason = getattr(choices[0], "finish_reason", None) if choices else None
+            if str(finish_reason or "").lower() == "length":
+                raise SarvamResponseError(
+                    "AI output was cut off before finishing JSON (token limit reached). Please retry or request a shorter deliverable."
+                )
             content, p_tok, c_tok, t_tok = _extract_content_and_usage(response)
             data = extract_json_object(content)
             try:

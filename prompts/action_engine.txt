@@ -14,3 +14,4 @@ Rules:
 - Do not include API keys, passwords, or secrets.
 - Make the content genuinely useful and tailored directly to the user's task inputs, not generic boilerplate.
 - Keep filenames simple alphanumeric/underscore/hyphen with .md extension.
+- Keep `content_markdown` crisp and well-escaped inside the JSON string (under ~1,200 words) so the JSON never truncates.

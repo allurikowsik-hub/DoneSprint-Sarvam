@@ -33,6 +33,7 @@ ActionToolName = Literal[
     "generate_interview_questions",
     "create_project_readme",
     "create_study_plan",
+    "create_action_guide",
     "none",
 ]
 
@@ -122,7 +123,7 @@ class TaskAnalysisResult(BaseModel):
     @classmethod
     def _clean_tool(cls, v: object) -> str:
         s = str(v).strip().lower()
-        allowed = {"generate_interview_questions", "create_project_readme", "create_study_plan", "none"}
+        allowed = {"generate_interview_questions", "create_project_readme", "create_study_plan", "create_action_guide", "none"}
         return s if s in allowed else "none"
 
     @field_validator("confidence_level", mode="before")
@@ -206,6 +207,20 @@ class StudyPlanInput(BaseModel):
     current_level: Literal["Beginner", "Intermediate", "Exam Review"] = "Intermediate"
 
 
+class DocumentActionGuideInput(BaseModel):
+    document_title: str = Field(..., min_length=2, max_length=200)
+    task_goal: str = Field(..., min_length=5, max_length=800)
+    key_points_or_requirements: str = Field(default="", max_length=1500)
+    target_outcome: str = Field(default="", max_length=400)
+    document_type: Literal[
+        "Resume / CV",
+        "Assignment / Report",
+        "Project Brief",
+        "SOP / Essay",
+        "General Document",
+    ] = "General Document"
+
+
 class ActionProposalLLMOutput(BaseModel):
     title: str = Field(..., min_length=3, max_length=200)
     explanation: str = Field(..., min_length=5, max_length=600)
@@ -215,7 +230,12 @@ class ActionProposalLLMOutput(BaseModel):
 
 class ActionProposal(BaseModel):
     proposal_id: str
-    action_type: Literal["generate_interview_questions", "create_project_readme", "create_study_plan"]
+    action_type: Literal[
+        "generate_interview_questions",
+        "create_project_readme",
+        "create_study_plan",
+        "create_action_guide",
+    ]
     title: str
     explanation: str
     filename: str

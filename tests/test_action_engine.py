@@ -96,6 +96,17 @@ def test_all_three_actions_require_approval_and_save_safely(tmp_path):
     )
     assert p3.action_type == "create_study_plan"
 
+    # 4. Document action guide (resumes, assignments, reports)
+    p4 = engine.propose_action(
+        "create_action_guide",
+        {
+            "document_title": "Software Engineer Resume",
+            "task_goal": "Refine resume into coherent career narrative",
+            "document_type": "Resume / CV",
+        },
+    )
+    assert p4.action_type == "create_action_guide"
+
     # Delete removes DB row & file
     assert engine.delete_saved_action(saved.record_id) is True
     assert not (gen_dir / "python_interview.md").exists()
@@ -103,6 +114,8 @@ def test_all_three_actions_require_approval_and_save_safely(tmp_path):
 
 def test_recommend_action_heuristic():
     assert recommend_action_for_task("Prepare for Python interview") == "generate_interview_questions"
+    assert recommend_action_for_task("Refine my resume into a career narrative") == "create_action_guide"
+    assert recommend_action_for_task("Complete my situational learning assignment") == "create_action_guide"
     assert recommend_action_for_task("Build README for my college project") == "create_project_readme"
     assert recommend_action_for_task("Study 3 chapters for exam") == "create_study_plan"
     assert recommend_action_for_task("Clean my desk") == "none"

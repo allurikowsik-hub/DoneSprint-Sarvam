@@ -289,10 +289,50 @@ def verify_study_plan(file_path: Path, content: str, args: dict[str, Any]) -> Ve
     )
 
 
+def verify_document_action_guide(file_path: Path, content: str, args: dict[str, Any]) -> VerificationResult:
+    """Verify generated resume/assignment/document action guide is concrete, structured, and aligned."""
+    checks = _check_base_file(file_path, content, min_chars=120)
+
+    has_actionable = bool(
+        re.search(r"(^\s*[-*]\s+|^\s*\d+[.)]\s+|checklist|rewrite|outline|action|step|sprint)", content, flags=re.MULTILINE | re.IGNORECASE)
+    )
+    checks.append(
+        VerificationCheck(
+            name="contains_actionable_items",
+            passed=has_actionable,
+            detail="Includes concrete bullets, rewrites, or action checklist" if has_actionable else "Missing actionable checklist or concrete rewrite sections",
+        )
+    )
+
+    title_kws = _extract_keywords(str(args.get("document_title") or args.get("task_goal") or ""))
+    if title_kws:
+        low = content.lower()
+        matched = [kw for kw in title_kws if kw in low]
+        checks.append(
+            VerificationCheck(
+                name="document_alignment",
+                passed=len(matched) >= 1,
+                detail=f"Matches document/goal terms ({', '.join(matched)})"
+                if matched
+                else f"Missing document/goal terms ({', '.join(title_kws)})",
+            )
+        )
+
+    verified = all(c.passed for c in checks)
+    passed_count = sum(1 for c in checks if c.passed)
+    return VerificationResult(
+        verified=verified,
+        checks=checks,
+        summary=f"{passed_count}/{len(checks)} verification checks passed"
+        + (" — action guide verified." if verified else " — output incomplete."),
+    )
+
+
 VERIFIER_MAP: dict[str, VerifierFn] = {
     "generate_interview_questions": verify_interview_questions,
     "create_project_readme": verify_project_readme,
     "create_study_plan": verify_study_plan,
+    "create_action_guide": verify_document_action_guide,
 }
 
 

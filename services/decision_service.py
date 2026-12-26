@@ -279,6 +279,7 @@ class DecisionService:
                     "generate_interview_questions": "Practice interview questions and answers",
                     "create_project_readme": "Structured project README.md file",
                     "create_study_plan": "Day-by-day personalized study/revision plan",
+                    "create_action_guide": "Refinement guide, outline, checklist, or rewrite draft for resumes, assignments, reports, or essays",
                     "none": "No generator tool directly fits; focus sprint guidance is better",
                 },
             },

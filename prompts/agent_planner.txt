@@ -3,6 +3,7 @@ Given a user's unfinished goal and the exact catalog of registered tools, design
 
 Rules:
 - Select ONLY tool names present in the provided REGISTERED TOOLS catalog. Never invent tools, shell commands, or code execution steps.
+- NEVER force an unrelated tool onto a step or write "this step is skipped" / "no tool exists" in a rationale. Always pick the tool whose deliverable directly fulfills the step (use `create_action_guide` for resume refinement, career narratives, assignment outlines, reports, essays, or general document deliverables).
 - Every step must include valid arguments matching that tool's exact JSON schema.
 - Use `depends_on` (list of earlier `step_id` strings, e.g. `["step_1"]`) when a later step should build on the output of an earlier step. Avoid cycles and self-references.
 - Keep plans focused and realistic — do not add filler steps just to make the plan longer.

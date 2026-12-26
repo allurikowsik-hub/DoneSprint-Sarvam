@@ -1,9 +1,10 @@
 """Feature 3: Controlled, Extensible AI Action Execution Engine.
 
-Supports three validated, safe actions:
+Supports four validated, safe actions:
   1. generate_interview_questions
   2. create_project_readme
   3. create_study_plan
+  4. create_action_guide
 
 Safety guarantees:
   - Unknown or unsafe action names are strictly rejected.
@@ -28,6 +29,7 @@ from database.db import Database, get_db, utc_now_iso
 from services.models import (
     ActionProposal,
     ActionProposalLLMOutput,
+    DocumentActionGuideInput,
     InterviewQuestionsInput,
     ProjectReadmeInput,
     StudyPlanInput,
@@ -96,6 +98,20 @@ ACTION_REGISTRY: dict[str, ActionToolSpec] = {
             "4. Today's First 15-Minute Starter Sprint so the user can begin immediately."
         ),
     ),
+    "create_action_guide": ActionToolSpec(
+        name="create_action_guide",
+        display_name="Create Document Action Guide",
+        description="Produces a structured, ready-to-use refinement guide, outline, checklist, or rewrite draft for resumes, assignments, reports, essays, or general documents.",
+        input_schema=DocumentActionGuideInput,
+        prompt_instruction=(
+            "Create a concise, concrete, ready-to-use Markdown guide tailored directly to the document_type and task_goal:\n"
+            "1. Executive Summary & Target Positioning (what needs to improve and why).\n"
+            "2. Section-by-Section Actionable Rewrites / Outline (concrete bullet rewrites, templates, or drafted structure — NOT generic advice).\n"
+            "3. Quality & Pitfalls Checklist (observable checks before submitting/sending).\n"
+            "4. First 15-Minute Starter Drill so the user can finish the most important edit immediately.\n"
+            "Do NOT fabricate credentials, metrics, dates, or experience not provided in the inputs; use clear `[placeholder]` markers where the user must supply a real number."
+        ),
+    ),
 }
 
 
@@ -116,6 +132,8 @@ def recommend_action_for_task(task_text: str) -> str:
     low = (task_text or "").lower()
     if any(k in low for k in ("interview", "mock interview", "coding round", "hr question", "resume q")):
         return "generate_interview_questions"
+    if any(k in low for k in ("resume", "cv", "assignment", "essay", "report", "sop", "cover letter", "proposal")):
+        return "create_action_guide"
     if any(k in low for k in ("readme", "documentation", "github repo", "portfolio", "college project", "app docs")):
         return "create_project_readme"
     if any(k in low for k in ("study", "exam", "chapter", "revise", "syllabus", "learn ", "prepare for")):
@@ -185,7 +203,7 @@ class ActionEngineService:
             schema=ActionProposalLLMOutput,
             feature=f"action_{spec.name}",
             temperature=0.4,
-            max_tokens=1600,
+            max_tokens=3000,
         )
 
         safe_name = sanitize_filename(llm_out.suggested_filename, fallback_prefix=spec.name)

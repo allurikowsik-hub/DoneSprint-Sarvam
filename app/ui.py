@@ -1704,6 +1704,39 @@ def render_action_center() -> None:
                     "daily_minutes": mins,
                     "current_level": level,
                 }
+            elif chosen_tool == "create_action_guide":
+                c1, c2 = st.columns([2, 1])
+                doc_title = c1.text_input(
+                    "Document or task title",
+                    value=prefill_topic[:100],
+                    placeholder="e.g., Backend Engineer Resume Refinement",
+                )
+                doc_type = c2.selectbox(
+                    "Document type",
+                    ["Resume / CV", "Assignment / Report", "Project Brief", "SOP / Essay", "General Document"],
+                    index=0,
+                )
+                task_goal = st.text_area(
+                    "What should this guide help you finish?",
+                    placeholder="e.g., Turn my projects and internship bullets into a cohesive career narrative and rewrite summary + top 3 bullets.",
+                    height=80,
+                )
+                key_points = st.text_area(
+                    "Key points / requirements / raw notes (optional)",
+                    placeholder="Paste bullet points, rubric requirements, or key sections to cover…",
+                    height=90,
+                )
+                target_outcome = st.text_input(
+                    "Target outcome or audience (optional)",
+                    placeholder="e.g., Ready for SDE internship applications this week",
+                )
+                raw_inputs = {
+                    "document_title": doc_title,
+                    "task_goal": task_goal,
+                    "key_points_or_requirements": key_points,
+                    "target_outcome": target_outcome,
+                    "document_type": doc_type,
+                }
 
             submitted = st.form_submit_button("Generate Proposal for Review", type="primary", use_container_width=True)
 

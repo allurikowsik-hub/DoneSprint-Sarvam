@@ -252,7 +252,7 @@ def _extract_text_from_zip(zip_bytes: bytes) -> tuple[str, int]:
         names = sorted(zf.namelist())
         md_files = [n for n in names if n.lower().endswith(".md")]
         html_files = [n for n in names if n.lower().endswith((".html", ".htm"))]
-        json_files = [n for n in names if n.lower().endswith(".json")]
+        json_files = [n for n in names if n.lower().endswith(".json") and not n.lower().endswith("manifest.json")]
         chosen = md_files or html_files or json_files
         for name in chosen:
             try:
@@ -290,11 +290,23 @@ def _extract_text_from_digitise_response(resp: Any) -> tuple[str, dict[str, Any]
             if not texts:
                 for p in pages:
                     if isinstance(p, dict):
+                        page_txt = ""
                         for pkey in ("markdown", "md", "text", "content", "html"):
                             pv = p.get(pkey)
                             if isinstance(pv, str) and pv.strip():
-                                texts.append(pv.strip())
+                                page_txt = pv.strip()
                                 break
+                        if not page_txt:
+                            blocks = p.get("blocks") or []
+                            if isinstance(blocks, list) and blocks:
+                                block_lines = [
+                                    str(b.get("text") or b.get("content") or "").strip()
+                                    for b in blocks
+                                    if isinstance(b, dict) and str(b.get("text") or b.get("content") or "").strip()
+                                ]
+                                page_txt = "\n\n".join(block_lines).strip()
+                        if page_txt:
+                            texts.append(page_txt)
         else:
             page_count += 1
     return "\n\n---\n\n".join(texts).strip(), raw_dump, page_count
@@ -700,18 +712,28 @@ class DocumentService:
                 out_fmt = "json"
             else:
                 out_fmt = output_format if output_format in {"md", "html", "json"} else "md"
-                res = sdk_client.doc_ai.get_results(job_id=job_id, format=out_fmt)
-                extracted_text, raw_dump, page_count = _extract_text_from_digitise_response(res)
-                if not extracted_text and download_zip_fallback:
-                    dl = sdk_client.doc_ai.get_download_url(job_id=job_id)
-                    dl_url = str(getattr(dl, "url", "") or "").strip()
-                    dl_headers = dict(getattr(dl, "headers", None) or {})
-                    if dl_url:
-                        req = urllib.request.Request(dl_url, headers=dl_headers)
-                        with urllib.request.urlopen(req, timeout=30.0) as resp_bin:
-                            zip_bytes = resp_bin.read()
-                        extracted_text, zip_pages = _extract_text_from_zip(zip_bytes)
-                        page_count = max(page_count, zip_pages)
+                raw_dump: dict[str, Any] = {}
+                # sarvamai Python SDK get_results() only decodes JSON; passing format='md'|'html'
+                # returns a binary ZIP that triggers UnicodeDecodeError. Fetch the ZIP via
+                # get_download_url() first, and fall back to JSON-only get_results(job_id).
+                if download_zip_fallback:
+                    try:
+                        dl = sdk_client.doc_ai.get_download_url(job_id=job_id)
+                        dl_url = str(getattr(dl, "url", "") or "").strip()
+                        dl_headers = dict(getattr(dl, "headers", None) or {})
+                        if dl_url:
+                            req = urllib.request.Request(dl_url, headers=dl_headers)
+                            with urllib.request.urlopen(req, timeout=30.0) as resp_bin:
+                                zip_bytes = resp_bin.read()
+                            extracted_text, zip_pages = _extract_text_from_zip(zip_bytes)
+                            page_count = max(page_count, zip_pages)
+                    except Exception:
+                        extracted_text = ""
+
+                if not extracted_text:
+                    res = sdk_client.doc_ai.get_results(job_id=job_id)
+                    extracted_text, raw_dump, json_pages = _extract_text_from_digitise_response(res)
+                    page_count = max(page_count, json_pages)
                 structured_data = {"raw_document_count": len(raw_dump.get("documents") or [])} if raw_dump else {}
 
             latency_ms = int((time.perf_counter() - t0) * 1000)

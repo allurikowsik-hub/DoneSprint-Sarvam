@@ -173,3 +173,29 @@ def test_model_normalization_and_error_diagnostics(tmp_path: Path):
     assert "HTTP 402" in msg_402
     assert "credits exhausted" in msg_402.lower()
 
+
+def test_parse_zip_first_and_blocks_fallback(tmp_path: Path):
+    svc, sdk, _ = _make_service(tmp_path)
+    sdk.doc_ai.parse.return_value = SimpleNamespace(job_id="job-blocks-1", status="pending")
+    sdk.doc_ai.get_status.return_value = SimpleNamespace(job_id="job-blocks-1", status="completed", progress=100, phase="done", error=None)
+    # Simulate download-url failing so service falls back to JSON-only get_results(job_id)
+    sdk.doc_ai.get_download_url.side_effect = RuntimeError("No presigned url")
+    sdk.doc_ai.get_results.return_value = SimpleNamespace(
+        documents=[
+            {
+                "pages": [
+                    {"blocks": [{"text": "Situational Learning Assignment"}, {"text": "Submit PDF by Monday."}]}
+                ]
+            }
+        ]
+    )
+
+    job = svc.submit_parse_job(FAKE_PDF, "Situational_Learning_Assignment.pdf", output_format="md")
+    ext = svc.fetch_and_save_result(job.job_id, output_format="md")
+    # CRITICAL regression check: format='md' must NEVER be passed to SDK get_results()
+    sdk.doc_ai.get_results.assert_called_once_with(job_id="job-blocks-1")
+    assert "Situational Learning Assignment" in ext.extracted_text
+    assert "Submit PDF by Monday." in ext.extracted_text
+    assert ext.page_count == 1
+
+

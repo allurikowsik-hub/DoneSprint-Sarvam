@@ -157,6 +157,123 @@ CREATE TABLE IF NOT EXISTS agent_execution_logs (
     FOREIGN KEY (plan_id) REFERENCES agent_plans(plan_id) ON DELETE CASCADE
 );
 
+-- Milestone 10: Voice interaction metadata log (no raw binary audio stored in SQLite)
+CREATE TABLE IF NOT EXISTS voice_interactions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    direction TEXT NOT NULL,
+    -- direction values: stt, tts
+    model TEXT NOT NULL,
+    mode TEXT NULL,
+    language_code TEXT NULL,
+    language_probability REAL NULL,
+    transcript TEXT NOT NULL DEFAULT '',
+    audio_filename TEXT NULL,
+    audio_duration_sec REAL NULL,
+    file_size_bytes INTEGER NOT NULL DEFAULT 0,
+    request_id TEXT NULL,
+    latency_ms INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'success',
+    error_message TEXT NULL,
+    created_at TEXT NOT NULL
+);
+
+-- Milestone 12: Multilingual translation audit log (Mayura & Sarvam Translate)
+CREATE TABLE IF NOT EXISTS translation_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    model TEXT NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'formal',
+    source_language TEXT NOT NULL,
+    detected_language TEXT NULL,
+    target_language TEXT NOT NULL,
+    feature_context TEXT NOT NULL DEFAULT 'general',
+    original_text TEXT NOT NULL,
+    translated_text TEXT NOT NULL DEFAULT '',
+    numerals_format TEXT NOT NULL DEFAULT 'international',
+    chunk_count INTEGER NOT NULL DEFAULT 1,
+    request_id TEXT NULL,
+    latency_ms INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'success',
+    error_message TEXT NULL,
+    created_at TEXT NOT NULL
+);
+
+-- Milestone 13: Sarvam Vision Document AI uploads & extractions (references only, no blobs)
+CREATE TABLE IF NOT EXISTS document_uploads (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    filename TEXT NOT NULL,
+    safe_stored_path TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    file_size_bytes INTEGER NOT NULL DEFAULT 0,
+    sha256_hash TEXT NOT NULL,
+    operation TEXT NOT NULL,
+    -- operation values: parse, extract
+    language_code TEXT NOT NULL DEFAULT 'en-IN',
+    content_type TEXT NOT NULL DEFAULT 'printed',
+    model TEXT NOT NULL DEFAULT 'sarvam-vision',
+    job_id TEXT NULL,
+    status TEXT NOT NULL DEFAULT 'uploaded',
+    -- status values: uploaded, pending, processing, completed, partially_completed, failed, rejected, timed_out
+    progress REAL NULL,
+    error_message TEXT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS document_extractions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    upload_id INTEGER NOT NULL,
+    job_id TEXT NOT NULL,
+    extraction_type TEXT NOT NULL,
+    -- extraction_type values: parse, extract
+    output_format TEXT NOT NULL,
+    extracted_text TEXT NOT NULL DEFAULT '',
+    structured_json TEXT NOT NULL DEFAULT '{}',
+    page_count INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'completed',
+    latency_ms INTEGER NOT NULL DEFAULT 0,
+    source_reference TEXT NOT NULL,
+    confirmed_by_user INTEGER NOT NULL DEFAULT 0,
+    linked_analysis_id INTEGER NULL,
+    linked_plan_id TEXT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (upload_id) REFERENCES document_uploads(id) ON DELETE CASCADE
+);
+
+-- Milestone 14: Semantic long-term memory vectors (EmbeddingGemma 2, 768-dim)
+CREATE TABLE IF NOT EXISTS semantic_memories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_type TEXT NOT NULL,
+    -- source_type values: task_analysis, sprint, agent_plan
+    source_id TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    content_text TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    model TEXT NOT NULL DEFAULT 'embeddinggemma-2',
+    dimensions INTEGER NOT NULL DEFAULT 768,
+    embedding_json TEXT NOT NULL,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(source_type, source_id)
+);
+
+-- Milestone 15: Sarvam Prism typed Decisions API audit log
+CREATE TABLE IF NOT EXISTS ai_decision_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    model TEXT NOT NULL DEFAULT 'sarvam-prism',
+    decision_type TEXT NOT NULL,
+    -- decision_type values: task_routing, plan_quality, outcome_classification
+    input_summary TEXT NOT NULL,
+    answers_json TEXT NOT NULL DEFAULT '{}',
+    top_probability REAL NULL,
+    needs_human_review INTEGER NOT NULL DEFAULT 1,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    latency_ms INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'success',
+    error_message TEXT NULL,
+    created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_sprints_start_time ON sprints(start_time DESC);
 CREATE INDEX IF NOT EXISTS idx_sprints_status ON sprints(status);
 CREATE INDEX IF NOT EXISTS idx_sprints_blocker ON sprints(detected_blocker);
@@ -167,3 +284,10 @@ CREATE INDEX IF NOT EXISTS idx_agent_plans_created ON agent_plans(created_at DES
 CREATE INDEX IF NOT EXISTS idx_agent_plan_steps_plan ON agent_plan_steps(plan_id, step_order);
 CREATE INDEX IF NOT EXISTS idx_agent_approvals_plan ON agent_approvals(plan_id, decided_at DESC);
 CREATE INDEX IF NOT EXISTS idx_agent_exec_logs_plan ON agent_execution_logs(plan_id, id ASC);
+CREATE INDEX IF NOT EXISTS idx_voice_interactions_created ON voice_interactions(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_translation_logs_created ON translation_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_doc_uploads_created ON document_uploads(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_doc_uploads_job ON document_uploads(job_id);
+CREATE INDEX IF NOT EXISTS idx_doc_extractions_upload ON document_extractions(upload_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_semantic_memories_type ON semantic_memories(source_type, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ai_decision_logs_created ON ai_decision_logs(created_at DESC);

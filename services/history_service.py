@@ -544,10 +544,17 @@ class HistoryService:
             "agent_plans": [r for _, r in matched_plans],
         }
 
-    def format_context_for_prompt(self, query: str, limit: int = 3) -> str:
+    def format_context_for_prompt(
+        self,
+        query: str,
+        limit: int = 3,
+        *,
+        use_semantic: bool = False,
+    ) -> str:
         """Format concise, strictly factual past execution memory for AI prompt injection."""
         ctx = self.retrieve_relevant_context(query, limit=limit)
         lines: list[str] = []
+        seen_keys: set[str] = set()
 
         for sp in ctx["sprints"]:
             dur_min = round(int(sp.get("actual_duration_sec") or 0) / 60.0, 1)
@@ -556,17 +563,33 @@ class HistoryService:
                 f"- Past sprint '{sp['task_name']}' -> {sp['status']} "
                 f"({sp['completed_steps']}/{sp['total_steps']} steps, {dur_min}m, blocker: {sp['detected_blocker']}){ref}"
             )
+            seen_keys.add(f"sprint:{sp.get('id')}")
         for an in ctx["analyses"]:
             lines.append(
                 f"- Past analysis '{an['raw_task'][:90]}' -> blocker: {an['detected_blocker']} "
                 f"(first action tried: {an['first_action'][:90]})"
             )
+            seen_keys.add(f"task_analysis:{an.get('id')}")
         for pl in ctx["agent_plans"]:
             lines.append(
                 f"- Past agent plan '{pl['goal'][:90]}' -> {pl['status']} "
                 f"({pl.get('verified_steps', 0)}/{pl.get('total_steps', 0)} steps verified)"
             )
+            seen_keys.add(f"agent_plan:{pl.get('plan_id')}")
+
+        if use_semantic:
+            try:
+                from services.embedding_service import EmbeddingService
+
+                emb_svc = EmbeddingService(db=self.db)
+                sem_lines = emb_svc.format_semantic_context_for_prompt(query, top_k=limit, min_score=0.42)
+                for sline in sem_lines:
+                    if sline not in lines:
+                        lines.append(sline)
+            except Exception:
+                # Never break task analysis or planning if embeddings are unavailable
+                pass
 
         if not lines:
             return ""
-        return "RELEVANT PAST EXECUTION HISTORY (use to avoid repeating blockers, do not fabricate extra facts):\n" + "\n".join(lines[:6])
+        return "RELEVANT PAST EXECUTION HISTORY (use to avoid repeating blockers, do not fabricate extra facts):\n" + "\n".join(lines[:7])

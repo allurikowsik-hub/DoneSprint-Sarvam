@@ -46,7 +46,44 @@ from services.sarvam_client import (
     SarvamServiceError,
     get_sarvam_client,
 )
+from services.speech_service import (
+    SPEECH_MODES,
+    SUPPORTED_SPEECH_LANGUAGES,
+    SpeechService,
+    SpeechValidationError,
+    compute_audio_hash,
+)
 from services.task_analyzer import TaskAnalyzerService
+from services.voice_service import (
+    SAMPLE_GREETINGS,
+    SUPPORTED_TTS_LANGUAGES,
+    UI_TTS_CODECS,
+    VoiceService,
+    VoiceValidationError,
+    default_speaker_for_language,
+    format_agent_plan_speech,
+    format_sprint_reminder_speech,
+    format_task_analysis_speech,
+    get_preferred_voice_settings,
+    get_voices_for_language,
+)
+from services.translation_service import (
+    ALL_TRANSLATION_LANGUAGES,
+    SUPPORTED_TRANSLATION_MODELS,
+    TRANSLATION_MODES,
+    TranslationService,
+    TranslationValidationError,
+    get_preferred_translation_settings,
+)
+from services.document_service import (
+    CONTENT_TYPES,
+    SUPPORTED_DOC_LANGUAGES,
+    DocumentService,
+    DocumentValidationError,
+    build_task_prompt_from_extraction,
+)
+from services.embedding_service import EmbeddingService, EmbeddingValidationError
+from services.decision_service import DecisionService, DecisionValidationError
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Design System & Global CSS
@@ -346,6 +383,140 @@ def render_overview() -> None:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
+def _render_listen_control(
+    slot_key: str,
+    label: str,
+    text: str,
+    *,
+    filename_stem: str = "donesprint-voice",
+    compact: bool = True,
+) -> None:
+    """On-demand Bulbul v4 Flash audio button, playback widget, and download control."""
+    import hashlib
+
+    clips: dict[str, dict[str, Any]] = st.session_state.setdefault("tts_audio_clips", {})
+    prefs = get_preferred_voice_settings(get_db())
+    content_sig = hashlib.sha256(
+        f"{prefs['language_code']}|{prefs['speaker']}|{prefs['codec']}|{prefs['pace']}|{text}".encode("utf-8")
+    ).hexdigest()[:12]
+
+    bcol, mcol = st.columns([1.15, 2.2] if compact else [1, 1.8])
+    clicked = bcol.button(label, key=f"tts_btn_{slot_key}", use_container_width=True)
+    if clicked:
+        with st.spinner("Synthesizing voice with Bulbul v4 Flash…"):
+            try:
+                res = VoiceService().synthesize(
+                    text,
+                    filename_stem=filename_stem,
+                    auto_truncate=True,
+                )
+                clips[slot_key] = {
+                    "sig": content_sig,
+                    "audio_bytes": res.audio_bytes,
+                    "mime_type": res.mime_type,
+                    "filename": res.filename,
+                    "speaker": res.speaker,
+                    "language_code": res.language_code,
+                    "cached": res.cached,
+                    "duration_sec": res.duration_sec,
+                    "latency_ms": res.latency_ms,
+                    "model": res.model,
+                    "truncated": res.truncated,
+                }
+                st.session_state["tts_audio_clips"] = clips
+            except (VoiceValidationError, SarvamServiceError) as exc:
+                st.error(str(exc))
+
+    clip = clips.get(slot_key)
+    if clip and clip.get("sig") == content_sig:
+        cache_lbl = "cached" if clip.get("cached") else f"{clip.get('latency_ms', 0)} ms"
+        dur_lbl = f" · {clip['duration_sec']:.1f}s" if clip.get("duration_sec") else ""
+        trunc_lbl = " · truncated to 2,500 chars" if clip.get("truncated") else ""
+        mcol.markdown(
+            f"""
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding-top:6px;">
+                <span class="ds-badge" style="color:#A5B4FC;border-color:#6366F155;">{html.escape(clip['model'])}</span>
+                <span class="ds-badge">{html.escape(clip['speaker'])} · {html.escape(clip['language_code'])}{dur_lbl} · {cache_lbl}{trunc_lbl}</span>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        ac1, ac2 = st.columns([2.6, 1.0])
+        ac1.audio(clip["audio_bytes"], format=clip["mime_type"])
+        ac2.download_button(
+            "Download",
+            data=clip["audio_bytes"],
+            file_name=clip["filename"],
+            mime=clip["mime_type"],
+            use_container_width=True,
+            key=f"tts_dl_{slot_key}",
+        )
+
+
+def _translation_sig(prefs: dict[str, str], slot_key: str, text_fingerprint: str) -> str:
+    import hashlib
+
+    raw = f"{slot_key}|{prefs['preferred_language']}|{prefs['translation_model']}|{prefs['translation_mode']}|{text_fingerprint}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:14]
+
+
+def _render_translate_text_control(
+    slot_key: str,
+    text: str,
+    *,
+    source_language: str = "en-IN",
+    feature_context: str = "general",
+    label_prefix: str = "🌐 Translate",
+) -> None:
+    """Compact on-demand translation control preserving original text alongside translated output."""
+    if not text or not text.strip():
+        return
+    prefs = get_preferred_translation_settings(get_db())
+    target_lang = prefs["preferred_language"]
+    if target_lang == source_language:
+        return
+    cache: dict[str, dict[str, Any]] = st.session_state.setdefault("translation_cache", {})
+    sig = _translation_sig(prefs, slot_key, text[:120] + str(len(text)))
+    lang_short = ALL_TRANSLATION_LANGUAGES.get(target_lang, target_lang).split(" ")[0]
+
+    if st.button(f"{label_prefix} → {lang_short}", key=f"tr_btn_{slot_key}"):
+        with st.spinner(f"Translating to {lang_short}…"):
+            try:
+                res = TranslationService().translate(
+                    text,
+                    target_language=target_lang,
+                    source_language=source_language,
+                    feature_context=feature_context,
+                )
+                cache[sig] = {
+                    "translated_text": res.translated_text,
+                    "model": res.model,
+                    "mode": res.mode,
+                    "target_language": res.target_language,
+                    "latency_ms": res.latency_ms,
+                    "auto_routed": res.auto_routed_model,
+                }
+                st.session_state["translation_cache"] = cache
+            except (TranslationValidationError, SarvamServiceError) as exc:
+                st.error(f"{exc} Original text is preserved above.")
+
+    entry = cache.get(sig)
+    if entry:
+        routed = " · auto-routed" if entry.get("auto_routed") else ""
+        st.markdown(
+            f"""
+            <div class="ds-card" style="padding:10px 14px;border-color:rgba(56,189,248,0.35);background:rgba(15,23,42,0.75);margin-top:4px;">
+                <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:5px;">
+                    <span class="ds-badge" style="color:#7DD3FC;border-color:#38BDF855;">{html.escape(entry['model'])}</span>
+                    <span class="ds-badge">{html.escape(entry['target_language'])} · {html.escape(entry['mode'])}{routed} · {entry['latency_ms']} ms</span>
+                </div>
+                <div style="font-size:0.89rem;color:#F1F5F9;line-height:1.5;">{html.escape(entry['translated_text']).replace(chr(10), '<br/>')}</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+
 def _render_analysis_result_card(res: dict[str, Any]) -> None:
     blocker = res.get("detected_blocker", "Unknown or other")
     meta = get_blocker_meta(blocker)
@@ -425,11 +596,391 @@ def _render_analysis_result_card(res: dict[str, Any]) -> None:
                 unsafe_allow_html=True,
             )
 
+    summary_speech = format_task_analysis_speech(res)
+    if summary_speech:
+        import hashlib
+
+        slot_id = hashlib.sha256(summary_speech.encode("utf-8")).hexdigest()[:8]
+        _render_listen_control(
+            slot_key=f"analysis_{slot_id}",
+            label="🔊 Listen to Summary",
+            text=summary_speech,
+            filename_stem="donesprint-task-analysis",
+        )
+
+    tr_prefs = get_preferred_translation_settings(get_db())
+    target_lang = tr_prefs["preferred_language"]
+    if target_lang != "en-IN":
+        tr_cache: dict[str, dict[str, Any]] = st.session_state.setdefault("translation_cache", {})
+        tr_sig = _translation_sig(tr_prefs, f"analysis_{res.get('task_summary', '')[:40]}", summary_speech[:120] + str(len(summary_speech)))
+        lang_short = ALL_TRANSLATION_LANGUAGES.get(target_lang, target_lang).split(" ")[0]
+        if st.button(f"🌐 Translate Analysis → {lang_short}", key=f"tr_analysis_{tr_sig}"):
+            with st.spinner(f"Translating analysis to {lang_short}…"):
+                try:
+                    t_data, t_meta = TranslationService().translate_task_analysis(res, target_language=target_lang)
+                    tr_cache[tr_sig] = {
+                        "data": t_data,
+                        "model": t_meta.model,
+                        "mode": t_meta.mode,
+                        "target_language": t_meta.target_language,
+                        "latency_ms": t_meta.latency_ms,
+                        "auto_routed": t_meta.auto_routed_model,
+                    }
+                    st.session_state["translation_cache"] = tr_cache
+                except (TranslationValidationError, SarvamServiceError) as exc:
+                    st.error(f"{exc} Original analysis is preserved above.")
+        t_entry = tr_cache.get(tr_sig)
+        if t_entry:
+            td = t_entry["data"]
+            t_steps = "".join(f"<li style='margin-bottom:4px;color:#E2E8F0;font-size:0.86rem;'>{html.escape(s)}</li>" for s in td.get("action_steps", []))
+            routed = " · auto-routed" if t_entry.get("auto_routed") else ""
+            st.markdown(
+                f"""
+                <div class="ds-card" style="border-color:rgba(56,189,248,0.40);background:rgba(15,23,42,0.78);margin-top:6px;">
+                    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+                        <span class="ds-badge" style="color:#7DD3FC;border-color:#38BDF855;">Translated · {html.escape(t_entry['target_language'])}</span>
+                        <span class="ds-badge">{html.escape(t_entry['model'])} · {html.escape(t_entry['mode'])}{routed} · {t_entry['latency_ms']} ms</span>
+                    </div>
+                    <div style="font-size:1.02rem;font-weight:700;color:#F8FAFC;margin-bottom:5px;">{html.escape(td.get('task_summary', ''))}</div>
+                    <div class="ds-card-body" style="margin-bottom:6px;"><strong>Blocker:</strong> {html.escape(td.get('blocker_explanation', ''))}</div>
+                    <div class="ds-card-body" style="margin-bottom:6px;"><strong>Intervention:</strong> {html.escape(td.get('recommended_intervention', ''))}</div>
+                    <div class="ds-card-body" style="margin-bottom:6px;"><strong>First Action:</strong> {html.escape(td.get('first_action', ''))}</div>
+                    <ol style="padding-left:20px;margin:4px 0 0 0;">{t_steps}</ol>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+
+def _render_voice_input_panel() -> None:
+    """Collapsible Saaras v4 voice recording & editable transcript preview (Milestone 10)."""
+    with st.expander("🎙 Speak Your Task (Saaras v4 · Telugu, English & Code-Mixed · ≤ 30s REST)", expanded=False):
+        st.caption(
+            "Record directly from your microphone or upload a short clip (≤ 30 seconds). "
+            "Review and edit the transcript before sending it to Task Analysis or the Agent Planner."
+        )
+
+        vc1, vc2 = st.columns(2)
+        mode_keys = [k for k, _ in SPEECH_MODES]
+        mode_labels = dict(SPEECH_MODES)
+        cur_mode = st.session_state.get("voice_mode", "codemix")
+        m_idx = mode_keys.index(cur_mode) if cur_mode in mode_keys else 0
+        selected_mode = vc1.selectbox(
+            "Transcription mode",
+            options=mode_keys,
+            index=m_idx,
+            format_func=lambda k: f"{k} — {mode_labels.get(k, k)}",
+            key="voice_mode_select",
+        )
+        st.session_state["voice_mode"] = selected_mode
+
+        lang_keys = list(SUPPORTED_SPEECH_LANGUAGES.keys())
+        cur_lang = st.session_state.get("voice_language", "unknown")
+        l_idx = lang_keys.index(cur_lang) if cur_lang in lang_keys else 0
+        selected_lang = vc2.selectbox(
+            "Spoken language",
+            options=lang_keys,
+            index=l_idx,
+            format_func=lambda k: SUPPORTED_SPEECH_LANGUAGES.get(k, k),
+            key="voice_lang_select",
+        )
+        st.session_state["voice_language"] = selected_lang
+
+        rec_col, upl_col = st.columns(2)
+        with rec_col:
+            recorded = st.audio_input("Record voice task (≤ 30s)", key="voice_audio_recorder")
+        with upl_col:
+            uploaded = st.file_uploader(
+                "Or upload short audio clip",
+                type=["wav", "mp3", "m4a", "ogg", "opus", "flac", "webm", "aac"],
+                key="voice_audio_uploader",
+            )
+
+        audio_source = recorded if recorded is not None else uploaded
+        audio_bytes: bytes | None = None
+        audio_name = "recording.wav"
+        audio_mime: str | None = None
+        if audio_source is not None:
+            audio_bytes = audio_source.getvalue()
+            audio_name = getattr(audio_source, "name", None) or "recording.wav"
+            audio_mime = getattr(audio_source, "type", None) or None
+
+        if st.button(
+            "Transcribe with Saaras v4",
+            type="primary",
+            disabled=audio_bytes is None,
+            use_container_width=True,
+            key="voice_transcribe_btn",
+        ):
+            assert audio_bytes is not None
+            audio_hash = compute_audio_hash(audio_bytes)
+            cache_key = f"{audio_hash}:{selected_mode}:{selected_lang}"
+            if st.session_state.get("last_voice_audio_hash") == cache_key and st.session_state.get("last_voice_result"):
+                st.info("Showing cached transcript for this exact recording, mode, and language.")
+            else:
+                speech_svc = SpeechService()
+                with st.spinner("Transcribing audio with Saaras v4…"):
+                    try:
+                        res = speech_svc.transcribe_audio_bytes(
+                            audio_bytes,
+                            filename=audio_name,
+                            mime_type=audio_mime,
+                            mode=selected_mode,  # type: ignore[arg-type]
+                            language_code=selected_lang,
+                        )
+                        st.session_state["last_voice_result"] = res.model_dump()
+                        st.session_state["last_voice_audio_hash"] = cache_key
+                        st.session_state["voice_transcript_draft"] = res.transcript
+                        st.session_state["voice_transcript_editor"] = res.transcript
+                        st.success("Transcription ready! Review or edit it below before submitting.")
+                    except (SpeechValidationError, SarvamServiceError) as exc:
+                        st.error(str(exc))
+
+        vres = st.session_state.get("last_voice_result")
+        if vres:
+            det_lang = vres.get("detected_language") or vres.get("requested_language") or "unknown"
+            prob = vres.get("language_probability")
+            prob_txt = f" ({prob * 100:.0f}%)" if prob is not None else ""
+            dur_txt = f" · {vres['duration_sec']:.1f}s" if vres.get("duration_sec") is not None else ""
+            st.markdown(
+                f"""
+                <div style="margin:8px 0 6px 0;">
+                    <span class="ds-badge" style="color:#6EE7B7;border-color:#10B98155;">Model: {html.escape(str(vres.get('model', 'saaras:v4')))}</span>
+                    <span class="ds-badge">Mode: {html.escape(str(vres.get('mode', 'codemix')))}</span>
+                    <span class="ds-badge">Detected: {html.escape(str(det_lang))}{html.escape(prob_txt)}</span>
+                    <span class="ds-badge">{vres.get('latency_ms', 0)} ms{html.escape(dur_txt)}</span>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+            edited_transcript = st.text_area(
+                "Review & edit transcript before submitting",
+                value=st.session_state.get("voice_transcript_draft", vres.get("transcript", "")),
+                height=86,
+                key="voice_transcript_editor",
+            )
+            vb1, vb2, vb3 = st.columns([1.3, 1.3, 0.8])
+            with vb1:
+                if st.button("Use in Task Analysis ↓", type="primary", use_container_width=True, key="voice_use_ta"):
+                    final_txt = edited_transcript.strip()
+                    if final_txt:
+                        st.session_state["task_input_draft"] = final_txt
+                        st.session_state["ta_task_textarea"] = final_txt
+                        st.session_state["voice_transcript_draft"] = final_txt
+                        st.rerun()
+            with vb2:
+                if st.button("Send to Agent Plan →", use_container_width=True, key="voice_send_agent"):
+                    final_txt = edited_transcript.strip()
+                    if final_txt:
+                        st.session_state["action_prefill_topic"] = final_txt
+                        st.session_state["voice_transcript_draft"] = final_txt
+                        navigate_to("AI Action Center")
+                        st.rerun()
+            with vb3:
+                if st.button("Clear", use_container_width=True, key="voice_clear_btn"):
+                    st.session_state["last_voice_result"] = None
+                    st.session_state["last_voice_audio_hash"] = None
+                    st.session_state["voice_transcript_draft"] = ""
+                    st.session_state.pop("voice_transcript_editor", None)
+                    st.rerun()
+
+
+def _render_document_upload_panel() -> None:
+    """Collapsible Sarvam Vision Document AI upload, async polling & confirmation flow (Milestone 13)."""
+    doc_svc = DocumentService()
+    with st.expander("📄 Upload a Document (Sarvam Vision · PDF, PNG, JPEG · Parse or Extract)", expanded=False):
+        st.caption(
+            "Turn assignments, project briefs, resumes, or study notes into editable tasks. "
+            "DoneSprint never executes actions from unconfirmed extracted content."
+        )
+        uploaded = st.file_uploader(
+            "Choose a PDF, PNG, or JPEG document (≤ 20 MB)",
+            type=["pdf", "png", "jpg", "jpeg"],
+            key="doc_ai_uploader",
+        )
+        dc1, dc2, dc3 = st.columns([1.2, 1.0, 1.0])
+        operation = dc1.selectbox(
+            "Operation",
+            options=["parse", "extract"],
+            format_func=lambda o: "Parse full text (Markdown/HTML/JSON)" if o == "parse" else "Extract structured task fields (JSON)",
+            key="doc_ai_op",
+        )
+        doc_lang_keys = list(SUPPORTED_DOC_LANGUAGES.keys())
+        doc_lang = dc2.selectbox(
+            "Document language",
+            options=doc_lang_keys,
+            index=0,
+            format_func=lambda k: SUPPORTED_DOC_LANGUAGES[k],
+            key="doc_ai_lang",
+        )
+        if operation == "parse":
+            ct_keys = [k for k, _ in CONTENT_TYPES]
+            ct_labels = {k: lbl for k, lbl in CONTENT_TYPES}
+            doc_ct = dc3.selectbox("Content type", options=ct_keys, format_func=lambda k: ct_labels[k], key="doc_ai_ct")
+            out_fmt = st.radio("Parse output format", options=["md", "html", "json"], horizontal=True, key="doc_ai_fmt")
+            ext_mode = "basic"
+            ext_instructions = ""
+        else:
+            ext_mode = dc3.selectbox("Extract mode", options=["basic", "advanced"], key="doc_ai_ext_mode")
+            doc_ct = "printed"
+            out_fmt = "json"
+            ext_instructions = st.text_input(
+                "Optional extraction guidance",
+                placeholder="e.g., Focus on exam dates, graded rubric items, and submission format",
+                key="doc_ai_instructions",
+            )
+
+        if st.button("Submit Document to Sarvam Vision", type="primary", use_container_width=True, key="doc_ai_submit_btn"):
+            if uploaded is None:
+                st.warning("Upload a PDF, PNG, or JPEG file first.")
+            else:
+                file_bytes = uploaded.getvalue()
+                with st.spinner("Submitting async Document AI job…"):
+                    try:
+                        if operation == "parse":
+                            job = doc_svc.submit_parse_job(
+                                file_bytes,
+                                uploaded.name,
+                                mime_type=uploaded.type,
+                                language_code=doc_lang,
+                                output_format=out_fmt,  # type: ignore[arg-type]
+                                content_type=doc_ct,  # type: ignore[arg-type]
+                            )
+                        else:
+                            job = doc_svc.submit_extract_job(
+                                file_bytes,
+                                uploaded.name,
+                                mime_type=uploaded.type,
+                                language_code=doc_lang,
+                                instructions=ext_instructions or None,
+                                mode=ext_mode,  # type: ignore[arg-type]
+                            )
+                        st.session_state["active_doc_job"] = job.model_dump()
+                        st.session_state["last_doc_extraction"] = None
+                        st.success(f"Submitted {operation} job `{job.job_id}` (status: {job.status}).")
+                    except (DocumentValidationError, SarvamServiceError) as exc:
+                        st.error(str(exc))
+
+        # Active async job tracker
+        active_job = st.session_state.get("active_doc_job")
+        if active_job:
+            st.markdown(
+                f"""
+                <div class="ds-card" style="padding:10px 14px;border-color:rgba(99,102,241,0.40);margin-top:8px;">
+                    <span class="ds-badge" style="color:#A5B4FC;border-color:#6366F155;">Job: {html.escape(active_job['job_id'])}</span>
+                    <span class="ds-badge">{html.escape(active_job['operation'])} · {html.escape(active_job['status'])}</span>
+                    <span class="ds-badge">{html.escape(active_job['filename'])}</span>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+            if active_job.get("error_message"):
+                st.warning(active_job["error_message"])
+            jc1, jc2, jc3 = st.columns(3)
+            if jc1.button("↻ Check Status", use_container_width=True, key="doc_ai_check_btn"):
+                with st.spinner("Checking job status…"):
+                    try:
+                        updated = doc_svc.check_job_status(active_job["job_id"])
+                        st.session_state["active_doc_job"] = updated.model_dump()
+                        if updated.status in ("completed", "partially_completed"):
+                            ext = doc_svc.fetch_and_save_result(updated.job_id, output_format=out_fmt)
+                            st.session_state["last_doc_extraction"] = ext.model_dump()
+                            st.session_state["doc_task_prompt_draft"] = build_task_prompt_from_extraction(ext)
+                        st.rerun()
+                    except (DocumentValidationError, SarvamServiceError) as exc:
+                        st.error(str(exc))
+            if jc2.button("Poll & Fetch Result", use_container_width=True, key="doc_ai_poll_btn"):
+                with st.spinner("Polling Sarvam Vision (up to 45s)…"):
+                    try:
+                        updated = doc_svc.poll_until_terminal(active_job["job_id"], max_wait_sec=45.0, poll_interval_sec=2.5)
+                        st.session_state["active_doc_job"] = updated.model_dump()
+                        if updated.status in ("completed", "partially_completed"):
+                            ext = doc_svc.fetch_and_save_result(updated.job_id, output_format=out_fmt)
+                            st.session_state["last_doc_extraction"] = ext.model_dump()
+                            st.session_state["doc_task_prompt_draft"] = build_task_prompt_from_extraction(ext)
+                        elif updated.status in ("failed", "rejected", "timed_out"):
+                            st.error(updated.error_message or f"Document job ended with status: {updated.status}.")
+                        st.rerun()
+                    except (DocumentValidationError, SarvamServiceError) as exc:
+                        st.error(str(exc))
+            if jc3.button("Dismiss Job", use_container_width=True, key="doc_ai_dismiss_btn"):
+                st.session_state["active_doc_job"] = None
+                st.rerun()
+
+        # Review & explicit confirmation card
+        ext_data = st.session_state.get("last_doc_extraction")
+        if ext_data:
+            if ext_data.get("is_partial"):
+                st.warning("This document job completed partially. Review carefully for missing pages before confirming.")
+            st.markdown(
+                f"""
+                <div class="ds-card" style="border-color:rgba(16,185,129,0.40);margin-top:8px;">
+                    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
+                        <span class="ds-badge" style="color:#6EE7B7;border-color:#10B98155;">{html.escape(ext_data['source_reference'])}</span>
+                        <span class="ds-badge">{ext_data.get('page_count', 0)} page(s) · {html.escape(ext_data['output_format'].upper())}</span>
+                    </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+            if ext_data.get("extraction_type") == "extract" and ext_data.get("structured_data"):
+                st.json(ext_data["structured_data"])
+            else:
+                st.text_area(
+                    "Extracted document text (read-only preview)",
+                    value=ext_data.get("extracted_text", ""),
+                    height=150,
+                    disabled=True,
+                    key="doc_ai_preview_text",
+                )
+            st.download_button(
+                "Download Extracted Output",
+                data=ext_data.get("extracted_text", ""),
+                file_name=f"{ext_data['filename']}.{ext_data.get('output_format', 'md')}",
+                mime="application/json" if ext_data.get("output_format") == "json" else "text/plain",
+                key="doc_ai_dl_ext",
+            )
+
+            edited_prompt = st.text_area(
+                "Review & edit task prompt generated from this document (required before action):",
+                value=st.session_state.get("doc_task_prompt_draft", ""),
+                height=90,
+                key="doc_ai_prompt_editor",
+            )
+            ec1, ec2 = st.columns(2)
+            if ec1.button("✓ Confirm & Use in Task Analysis ↓", type="primary", use_container_width=True, key="doc_ai_send_ta"):
+                clean_p = edited_prompt.strip()
+                if clean_p:
+                    doc_svc.mark_extraction_confirmed(int(ext_data["extraction_id"]))
+                    st.session_state["task_input_draft"] = clean_p
+                    st.session_state["ta_task_textarea"] = clean_p
+                    st.session_state["doc_source_reference"] = ext_data["source_reference"]
+                    ext_data["confirmed_by_user"] = True
+                    st.session_state["last_doc_extraction"] = ext_data
+                    st.rerun()
+            if ec2.button("✓ Confirm & Send to Agent Plan →", use_container_width=True, key="doc_ai_send_agent"):
+                clean_p = edited_prompt.strip()
+                if clean_p:
+                    doc_svc.mark_extraction_confirmed(int(ext_data["extraction_id"]))
+                    st.session_state["action_prefill_topic"] = clean_p
+                    st.session_state["doc_source_reference"] = ext_data["source_reference"]
+                    navigate_to("AI Action Center")
+                    st.rerun()
+
+        # Recent stored extractions
+        recent_docs = doc_svc.list_recent_extractions(limit=5)
+        if recent_docs:
+            st.markdown("<div class='ds-muted' style='margin-top:10px;font-size:0.78rem;'><strong>Recent Document Extractions:</strong></div>", unsafe_allow_html=True)
+            for rd in recent_docs:
+                conf = "Confirmed" if rd.get("confirmed_by_user") else "Unconfirmed"
+                st.caption(f"• `{rd['filename']}` ({rd['extraction_type']}, {rd['status']}, {conf}) — `{rd['source_reference']}`")
+
 
 def render_task_analysis() -> None:
     _page_header(
         "Task Analysis & Procrastination Engine",
-        "Turn a vague or overwhelming task into a clear blocker diagnosis, practical intervention, and concrete first action.",
+        "Type, speak, or upload a document to get a blocker diagnosis, intervention, and concrete first action.",
     )
     _render_missing_key_banner()
 
@@ -438,7 +989,13 @@ def render_task_analysis() -> None:
     )
 
     with tab_full:
-        st.markdown('<div class="ds-muted" style="margin-bottom:6px;">Try an example:</div>', unsafe_allow_html=True)
+        _render_voice_input_panel()
+        _render_document_upload_panel()
+
+        if st.session_state.get("doc_source_reference"):
+            st.info(f"Source document attached: `{st.session_state['doc_source_reference']}`")
+
+        st.markdown('<div class="ds-muted" style="margin-bottom:6px;margin-top:6px;">Try an example:</div>', unsafe_allow_html=True)
         ex_cols = st.columns(4)
         examples = [
             "I need to prepare for a Python interview.",
@@ -449,6 +1006,7 @@ def render_task_analysis() -> None:
         for idx, ex in enumerate(examples):
             if ex_cols[idx].button(ex[:28] + ("…" if len(ex) > 28 else ""), key=f"ta_ex_{idx}", use_container_width=True):
                 st.session_state["task_input_draft"] = ex
+                st.session_state["ta_task_textarea"] = ex
                 st.rerun()
 
         task_text = st.text_area(
@@ -465,14 +1023,84 @@ def render_task_analysis() -> None:
             key="ta_context_input",
         )
 
-        col_btn, col_info = st.columns([1, 2])
+        col_btn, col_tr, col_pr, col_info = st.columns([1.25, 0.95, 0.95, 1.3])
         with col_btn:
             analyze_clicked = st.button("Analyze Task with Sarvam AI", type="primary", use_container_width=True, key="ta_analyze_btn")
+        with col_tr:
+            tr_draft_clicked = st.button("🌐 Draft → English", use_container_width=True, key="ta_translate_draft_btn")
+        with col_pr:
+            prism_clicked = st.button("⚡ Triage (Prism)", use_container_width=True, key="ta_prism_btn")
         with col_info:
             st.markdown(
-                '<div class="ds-muted" style="padding-top:8px;">Uses 1 credit-efficient Sarvam call for both task breakdown &amp; blocker detection.</div>',
+                '<div class="ds-muted" style="padding-top:8px;">105B analyzes · Prism triages.</div>',
                 unsafe_allow_html=True,
             )
+
+        if prism_clicked and task_text.strip():
+            with st.spinner("Running calibrated triage with Sarvam Prism…"):
+                try:
+                    triage = DecisionService().evaluate_task(task_text, extra_context=extra_context)
+                    st.session_state["last_prism_triage"] = triage.model_dump()
+                except (DecisionValidationError, SarvamServiceError) as exc:
+                    st.error(str(exc))
+
+        p_res = st.session_state.get("last_prism_triage")
+        if p_res:
+            clar_txt = f"Yes ({int(round(p_res['needs_clarification_prob']*100))}%)" if p_res.get("needs_clarification") else f"No ({int(round(p_res['needs_clarification_prob']*100))}%)"
+            st.markdown(
+                f"""
+                <div class="ds-card" style="padding:10px 14px;border-color:rgba(245,158,11,0.38);background:rgba(15,23,42,0.78);margin-top:6px;">
+                    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:4px;">
+                        <span class="ds-badge" style="color:#FCD34D;border-color:#F59E0B55;">⚡ sarvam-prism · {p_res.get('latency_ms', 0)} ms · {p_res.get('input_tokens', 0)} in / 0 out tokens</span>
+                        <span class="ds-badge">Advisory only — approval required</span>
+                    </div>
+                    <div style="font-size:0.84rem;color:#E2E8F0;line-height:1.6;">
+                        <strong>Category:</strong> <code>{html.escape(p_res['task_category'])}</code> ({int(round(p_res['task_category_prob']*100))}%) ·
+                        <strong>Tool Route:</strong> <code>{html.escape(p_res['recommended_tool'])}</code> ({int(round(p_res['recommended_tool_prob']*100))}%) ·
+                        <strong>Modality:</strong> <code>{html.escape(p_res['input_modality'])}</code> ({int(round(p_res['input_modality_prob']*100))}%)<br/>
+                        <strong>Ambiguity:</strong> {html.escape(p_res['ambiguity_label'])} ({p_res['ambiguity_score']}/4) ·
+                        <strong>Risk:</strong> {html.escape(p_res['risk_label'])} ({p_res['risk_score']}/3) ·
+                        <strong>Needs Clarification:</strong> {clar_txt}
+                    </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+        if tr_draft_clicked and task_text.strip():
+            with st.spinner("Translating task draft to English (preserving original)…"):
+                try:
+                    t_res = TranslationService().translate(
+                        task_text,
+                        source_language="auto",
+                        target_language="en-IN",
+                        model="mayura:v1",
+                        mode="modern-colloquial",
+                        feature_context="task_input",
+                    )
+                    st.session_state["task_input_translation"] = t_res.model_dump()
+                except (TranslationValidationError, SarvamServiceError) as exc:
+                    st.error(f"{exc} Original draft preserved.")
+
+        draft_tr = st.session_state.get("task_input_translation")
+        if draft_tr and draft_tr.get("original_text"):
+            st.markdown(
+                f"""
+                <div class="ds-card" style="padding:10px 14px;border-color:rgba(56,189,248,0.35);margin-top:6px;">
+                    <div class="ds-muted" style="font-size:0.75rem;margin-bottom:4px;">
+                        Original preserved ({html.escape(str(draft_tr.get('detected_language') or draft_tr.get('source_language', 'auto')))}):
+                        {html.escape(draft_tr['original_text'])}
+                    </div>
+                    <div style="font-size:0.90rem;color:#F1F5F9;"><strong>English:</strong> {html.escape(draft_tr['translated_text'])}</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+            dt1, dt2 = st.columns([1.2, 2.8])
+            if dt1.button("Use English Draft", key="ta_apply_draft_tr", use_container_width=True):
+                st.session_state["task_input_draft"] = draft_tr["translated_text"]
+                st.session_state["ta_task_textarea"] = draft_tr["translated_text"]
+                st.rerun()
 
         if analyze_clicked:
             st.session_state["task_input_draft"] = task_text
@@ -647,6 +1275,78 @@ def _render_agent_plan_tab(engine: ActionEngineService) -> None:
         """,
         unsafe_allow_html=True,
     )
+    _render_listen_control(
+        slot_key=f"agent_plan_{plan.plan_id}",
+        label="🔊 Read Plan Aloud",
+        text=format_agent_plan_speech(plan),
+        filename_stem=f"donesprint-plan-{plan.plan_id[:8]}",
+    )
+
+    tr_prefs = get_preferred_translation_settings(get_db())
+    target_lang = tr_prefs["preferred_language"]
+    if target_lang != "en-IN":
+        tr_cache: dict[str, dict[str, Any]] = st.session_state.setdefault("translation_cache", {})
+        tr_sig = _translation_sig(tr_prefs, f"agent_plan_{plan.plan_id}", plan.goal + str(len(plan.steps)))
+        lang_short = ALL_TRANSLATION_LANGUAGES.get(target_lang, target_lang).split(" ")[0]
+        if st.button(f"🌐 Translate Plan Prose → {lang_short}", key=f"tr_plan_{plan.plan_id}"):
+            with st.spinner(f"Translating plan display text to {lang_short} (tools & args stay unchanged)…"):
+                try:
+                    t_plan, t_meta = TranslationService().translate_agent_plan(plan.model_dump(), target_language=target_lang)
+                    tr_cache[tr_sig] = {
+                        "data": t_plan,
+                        "model": t_meta.model,
+                        "mode": t_meta.mode,
+                        "target_language": t_meta.target_language,
+                        "latency_ms": t_meta.latency_ms,
+                    }
+                    st.session_state["translation_cache"] = tr_cache
+                except (TranslationValidationError, SarvamServiceError) as exc:
+                    st.error(f"{exc} Original plan preserved.")
+        tp_entry = tr_cache.get(tr_sig)
+        if tp_entry:
+            tp = tp_entry["data"]
+            step_rows = "".join(
+                f"<li style='margin-bottom:4px;color:#E2E8F0;font-size:0.84rem;'><strong>{html.escape(sid)}</strong> — {html.escape(info['title'])}: {html.escape(info['rationale'])}</li>"
+                for sid, info in (tp.get("steps") or {}).items()
+            )
+            st.markdown(
+                f"""
+                <div class="ds-card" style="padding:12px 14px;border-color:rgba(56,189,248,0.38);background:rgba(15,23,42,0.78);margin-bottom:10px;">
+                    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
+                        <span class="ds-badge" style="color:#7DD3FC;border-color:#38BDF855;">Display Translation · {html.escape(tp_entry['target_language'])}</span>
+                        <span class="ds-badge">{html.escape(tp_entry['model'])} · {tp_entry['latency_ms']} ms · tool names &amp; JSON untouched</span>
+                    </div>
+                    <div style="font-weight:700;color:#F8FAFC;margin-bottom:4px;">{html.escape(tp.get('goal', ''))}</div>
+                    <div class="ds-muted" style="margin-bottom:6px;">{html.escape(tp.get('summary', ''))}</div>
+                    <ul style="padding-left:18px;margin:0;">{step_rows}</ul>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+    if st.button("⚡ Score Plan Quality & Risk (Prism)", key=f"prism_plan_{plan.plan_id}"):
+        with st.spinner("Evaluating plan quality and risk with Sarvam Prism…"):
+            try:
+                pq = DecisionService().evaluate_plan_quality(plan.model_dump())
+                st.session_state["last_prism_plan_score"] = {"plan_id": plan.plan_id, **pq.model_dump()}
+            except (DecisionValidationError, SarvamServiceError) as exc:
+                st.error(str(exc))
+
+    p_score = st.session_state.get("last_prism_plan_score")
+    if p_score and p_score.get("plan_id") == plan.plan_id:
+        rev_lbl = "Recommended" if p_score.get("needs_human_review") else "Standard"
+        st.markdown(
+            f"""
+            <div class="ds-card" style="padding:10px 14px;border-color:rgba(245,158,11,0.38);background:rgba(15,23,42,0.78);margin-bottom:10px;">
+                <span class="ds-badge" style="color:#FCD34D;border-color:#F59E0B55;">⚡ sarvam-prism · {p_score.get('latency_ms', 0)} ms</span>
+                <span class="ds-badge">Quality: {p_score['plan_quality_score']}/4 ({html.escape(p_score['plan_quality_label'])})</span>
+                <span class="ds-badge">Realistic: {int(round(p_score['scope_realistic_prob']*100))}%</span>
+                <span class="ds-badge">Risk: {html.escape(p_score['risk_label'])}</span>
+                <span class="ds-badge">Review: {rev_lbl} · Never auto-executes</span>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
 
     for step in plan.steps:
         badge = _step_status_badge_html(step.status)
@@ -1096,6 +1796,12 @@ def _render_sprint_planner() -> None:
     last_summary = st.session_state.get("last_sprint_summary")
     if last_summary:
         st.success(last_summary)
+        _render_listen_control(
+            slot_key="sprint_completion_summary",
+            label="🔊 Hear Summary",
+            text=last_summary,
+            filename_stem="donesprint-completion-summary",
+        )
         if st.button("Dismiss Notice", key="fs_dismiss_summary"):
             st.session_state["last_sprint_summary"] = None
             st.rerun()
@@ -1343,6 +2049,12 @@ def _render_active_sprint() -> None:
             f'<div class="ds-distraction-rule"><strong>Distraction-Control Rule:</strong> {html.escape(active.get("distraction_rule", ""))}</div>',
             unsafe_allow_html=True,
         )
+        _render_listen_control(
+            slot_key=f"sprint_reminder_{active['sprint_id']}",
+            label="🔊 Progress Update",
+            text=format_sprint_reminder_speech(active, compute_remaining_seconds(active)),
+            filename_stem=f"donesprint-reminder-{active['sprint_id']}",
+        )
 
         # Interactive Checklist (100% local + SQLite persisted)
         done_cnt, total_cnt, pct = compute_step_progress(active["steps"])
@@ -1469,6 +2181,21 @@ def _render_active_sprint() -> None:
                 else:
                     bubbles.append(f'<div class="ds-chat-ai"><div class="ds-chat-role">DoneSprint Coach</div>{safe_txt}</div>')
             st.markdown(f'<div class="ds-chat-wrap">{"".join(bubbles)}</div>', unsafe_allow_html=True)
+            assistant_msgs = [str(m.get("content", "")).strip() for m in messages if m.get("role") == "assistant" and str(m.get("content", "")).strip()]
+            if assistant_msgs:
+                _render_listen_control(
+                    slot_key=f"coach_reply_{active['sprint_id']}_{len(assistant_msgs)}",
+                    label="🔊 Hear Coach Reply",
+                    text=assistant_msgs[-1],
+                    filename_stem=f"donesprint-coach-{active['sprint_id']}",
+                )
+                _render_translate_text_control(
+                    slot_key=f"coach_reply_{active['sprint_id']}_{len(assistant_msgs)}",
+                    text=assistant_msgs[-1],
+                    source_language="en-IN",
+                    feature_context="accountability_coach",
+                    label_prefix="🌐 Translate Reply",
+                )
 
         if active.get("coach_error"):
             st.error(active["coach_error"])
@@ -1634,6 +2361,68 @@ def render_sprint_history() -> None:
                 st.session_state["cached_ai_insights"] = None
                 st.success("Sprint record deleted.")
                 st.rerun()
+
+    st.markdown("<div style='height: 16px;'></div>", unsafe_allow_html=True)
+    emb_svc = EmbeddingService()
+    mem_stats = emb_svc.get_memory_stats()
+    bt = mem_stats["by_type"]
+    st.markdown(
+        f"""
+        <div class="ds-card" style="border-color:rgba(139,92,246,0.38);">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px;">
+                <div class="ds-card-title" style="color:#C4B5FD;margin:0;">🧠 Semantic Long-Term Memory (EmbeddingGemma 2 · 768-dim)</div>
+                <span class="ds-badge">{mem_stats['total_memories']} indexed ({bt.get('task_analysis', 0)} analyses · {bt.get('sprint', 0)} sprints · {bt.get('agent_plan', 0)} plans)</span>
+            </div>
+            <div class="ds-muted" style="font-size:0.81rem;">
+                Index past tasks, sprint reflections, and agent outcomes once so DoneSprint remembers similar blockers by meaning — not just keyword matches.
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    mc1, mc2 = st.columns([1.2, 2.2])
+    if mc1.button("Index / Sync Memory", type="primary", use_container_width=True, key="sem_reindex_btn"):
+        with st.spinner("Batch-embedding new/updated records with EmbeddingGemma 2…"):
+            try:
+                summary = emb_svc.reindex_all_history()
+                st.success(
+                    f"Indexed {summary['indexed']} new/updated record(s), skipped {summary['skipped']} unchanged"
+                    + (f", failed {summary['failed']}." if summary["failed"] else ".")
+                )
+                st.rerun()
+            except (EmbeddingValidationError, SarvamServiceError) as exc:
+                st.error(str(exc))
+
+    sem_query = mc2.text_input(
+        "Search past experiences by meaning",
+        placeholder="e.g., nervous about coding job test tomorrow, or database homework",
+        label_visibility="collapsed",
+        key="sem_search_query",
+    )
+    if st.button("🔍 Search Semantic Memory", key="sem_search_btn") and sem_query.strip():
+        with st.spinner("Searching 768-dim vectors via cosine similarity…"):
+            try:
+                matches = emb_svc.search_similar(sem_query.strip(), top_k=5, min_score=0.25)
+                if not matches:
+                    st.info("No indexed memories matched yet. Click **Index / Sync Memory** first.")
+                else:
+                    for m in matches:
+                        pct = int(round(m.similarity * 100))
+                        blk = m.metadata.get("detected_blocker") or m.metadata.get("status") or ""
+                        st.markdown(
+                            f"""
+                            <div class="ds-card" style="padding:10px 14px;margin-bottom:6px;border-color:rgba(139,92,246,0.28);">
+                                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                                    <div style="font-weight:600;color:#F1F5F9;">{html.escape(m.title)}</div>
+                                    <span class="ds-badge" style="color:#C4B5FD;border-color:#8B5CF655;">{pct}% match · {html.escape(m.source_type)} #{html.escape(m.source_id)}</span>
+                                </div>
+                                <div class="ds-muted" style="font-size:0.79rem;margin-top:4px;">{html.escape(blk)} — {html.escape(m.content_snippet[:170])}</div>
+                            </div>
+                            """,
+                            unsafe_allow_html=True,
+                        )
+            except (EmbeddingValidationError, SarvamServiceError) as exc:
+                st.error(str(exc))
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1911,6 +2700,46 @@ def render_productivity_insights() -> None:
             """,
             unsafe_allow_html=True,
         )
+        tr_prefs = get_preferred_translation_settings(get_db())
+        target_lang = tr_prefs["preferred_language"]
+        if target_lang != "en-IN":
+            tr_cache: dict[str, dict[str, Any]] = st.session_state.setdefault("translation_cache", {})
+            tr_sig = _translation_sig(tr_prefs, "insights_report", str(cached.get("executive_summary", ""))[:100])
+            lang_short = ALL_TRANSLATION_LANGUAGES.get(target_lang, target_lang).split(" ")[0]
+            if st.button(f"🌐 Translate Insights → {lang_short}", key=f"tr_ins_{tr_sig}"):
+                with st.spinner(f"Translating insights to {lang_short}…"):
+                    try:
+                        t_rep, t_meta = TranslationService().translate_insights_report(cached, target_language=target_lang)
+                        tr_cache[tr_sig] = {
+                            "data": t_rep,
+                            "model": t_meta.model,
+                            "mode": t_meta.mode,
+                            "target_language": t_meta.target_language,
+                            "latency_ms": t_meta.latency_ms,
+                        }
+                        st.session_state["translation_cache"] = tr_cache
+                    except (TranslationValidationError, SarvamServiceError) as exc:
+                        st.error(f"{exc} Original insights preserved above.")
+            ti_entry = tr_cache.get(tr_sig)
+            if ti_entry:
+                td = ti_entry["data"]
+                tp_li = "".join(f"<li style='margin-bottom:4px;color:#E2E8F0;'>{html.escape(p)}</li>" for p in td.get("patterns_detected", []))
+                ta_li = "".join(f"<li style='margin-bottom:4px;color:#E2E8F0;'>{html.escape(a)}</li>" for a in td.get("actionable_adjustments", []))
+                st.markdown(
+                    f"""
+                    <div class="ds-card" style="border-color:rgba(56,189,248,0.40);background:rgba(15,23,42,0.78);margin-top:8px;">
+                        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
+                            <span class="ds-badge" style="color:#7DD3FC;border-color:#38BDF855;">Translated Insights · {html.escape(ti_entry['target_language'])}</span>
+                            <span class="ds-badge">{html.escape(ti_entry['model'])} · {html.escape(ti_entry['mode'])} · {ti_entry['latency_ms']} ms</span>
+                        </div>
+                        <div class="ds-card-body" style="margin-bottom:8px;">{html.escape(td.get('executive_summary', ''))}</div>
+                        <ul style="padding-left:18px;margin:0 0 6px 0;">{tp_li}</ul>
+                        <ul style="padding-left:18px;margin:0 0 6px 0;">{ta_li}</ul>
+                        <div class="ds-card-body"><strong>Next 15-min Experiment:</strong> {html.escape(td.get('recommended_next_experiment', ''))}</div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1959,13 +2788,115 @@ def render_settings() -> None:
             key="set_dur",
         )
 
-        sb1, sb2 = st.columns(2)
+        # Milestone 11: Voice Assistant (Bulbul v4 Flash) settings
+        st.markdown(
+            """
+            <div class="ds-card" style="padding:14px 16px;margin-top:8px;">
+                <div class="ds-card-title" style="margin-bottom:2px;">Voice Assistant (Bulbul v4 Flash · TTS)</div>
+                <div class="ds-muted" style="font-size:0.80rem;">
+                    Choose the speaking language, persona voice, format, and pace used by every "🔊 Listen" button.
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        tts_prefs = get_preferred_voice_settings(db)
+        tts_lang_keys = list(SUPPORTED_TTS_LANGUAGES.keys())
+        tl_idx = tts_lang_keys.index(tts_prefs["language_code"]) if tts_prefs["language_code"] in tts_lang_keys else 0
+        vc_l, vc_f = st.columns([1.6, 1.0])
+        selected_tts_lang = vc_l.selectbox(
+            "Voice language",
+            options=tts_lang_keys,
+            index=tl_idx,
+            format_func=lambda k: f"{SUPPORTED_TTS_LANGUAGES[k]}",
+            key="set_tts_lang",
+        )
+        lang_voices = get_voices_for_language(selected_tts_lang)
+        voice_ids = [vid for vid, _ in lang_voices]
+        voice_labels = {vid: vlabel for vid, vlabel in lang_voices}
+        default_vid = tts_prefs["speaker"] if tts_prefs["speaker"] in voice_ids else default_speaker_for_language(selected_tts_lang)
+        v_idx = voice_ids.index(default_vid) if default_vid in voice_ids else 0
+        selected_tts_speaker = st.selectbox(
+            "Voice persona",
+            options=voice_ids,
+            index=v_idx,
+            format_func=lambda vid: voice_labels.get(vid, vid),
+            key=f"set_tts_speaker_{selected_tts_lang}",
+        )
+        tc_idx = UI_TTS_CODECS.index(tts_prefs["codec"]) if tts_prefs["codec"] in UI_TTS_CODECS else 0
+        selected_tts_codec = vc_f.selectbox(
+            "Audio format",
+            options=UI_TTS_CODECS,
+            index=tc_idx,
+            format_func=lambda c: c.upper(),
+            key="set_tts_codec",
+        )
+        selected_tts_pace = st.slider(
+            "Speaking pace",
+            min_value=0.75,
+            max_value=1.50,
+            value=float(max(0.75, min(1.50, tts_prefs["pace"]))),
+            step=0.05,
+            key="set_tts_pace",
+        )
+
+        # Milestone 12: Multilingual Intelligence settings
+        st.markdown(
+            """
+            <div class="ds-card" style="padding:14px 16px;margin-top:8px;">
+                <div class="ds-card-title" style="margin-bottom:2px;">Multilingual Intelligence (Mayura &amp; Sarvam Translate)</div>
+                <div class="ds-muted" style="font-size:0.80rem;">
+                    Preferred language for display translations (22 Indian languages + English). Tool names &amp; JSON arguments are never translated.
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        tr_prefs = get_preferred_translation_settings(db)
+        tr_lang_keys = list(ALL_TRANSLATION_LANGUAGES.keys())
+        trl_idx = tr_lang_keys.index(tr_prefs["preferred_language"]) if tr_prefs["preferred_language"] in tr_lang_keys else 0
+        mc1, mc2 = st.columns([1.3, 1.0])
+        selected_pref_lang = mc1.selectbox(
+            "Preferred language",
+            options=tr_lang_keys,
+            index=trl_idx,
+            format_func=lambda k: ALL_TRANSLATION_LANGUAGES[k],
+            key="set_pref_lang",
+        )
+        tm_idx = SUPPORTED_TRANSLATION_MODELS.index(tr_prefs["translation_model"]) if tr_prefs["translation_model"] in SUPPORTED_TRANSLATION_MODELS else 0
+        selected_tr_model = mc2.selectbox(
+            "Translation engine",
+            options=SUPPORTED_TRANSLATION_MODELS,
+            index=tm_idx,
+            key="set_tr_model",
+        )
+        mode_keys = [k for k, _ in TRANSLATION_MODES]
+        mode_labels = {k: lbl for k, lbl in TRANSLATION_MODES}
+        tmode_idx = mode_keys.index(tr_prefs["translation_mode"]) if tr_prefs["translation_mode"] in mode_keys else 0
+        selected_tr_mode = st.selectbox(
+            "Translation style (used by mayura:v1; sarvam-translate:v1 is always formal)",
+            options=mode_keys,
+            index=tmode_idx,
+            format_func=lambda k: mode_labels[k],
+            key="set_tr_mode",
+        )
+
+        sb1, sb2, sb3 = st.columns(3)
         with sb1:
             if st.button("Save Preferences", type="primary", use_container_width=True, key="set_save_btn"):
                 db.set_setting("sarvam_model", selected_model)
                 db.set_setting("default_sprint_minutes", str(default_dur))
+                db.set_setting("tts_language", selected_tts_lang)
+                db.set_setting("tts_speaker", selected_tts_speaker)
+                db.set_setting("tts_codec", selected_tts_codec)
+                db.set_setting("tts_pace", f"{selected_tts_pace:.2f}")
+                db.set_setting("preferred_language", selected_pref_lang)
+                db.set_setting("translation_model", selected_tr_model)
+                db.set_setting("translation_mode", selected_tr_mode)
                 st.session_state["default_sprint_minutes"] = int(default_dur)
-                st.success(f"Saved model '{selected_model}' and default sprint duration ({default_dur} min).")
+                st.success(
+                    f"Saved preferences: model '{selected_model}', sprint {default_dur}m, voice '{selected_tts_speaker}', language '{selected_pref_lang}' ({selected_tr_model})."
+                )
         with sb2:
             if st.button("Test Connection", use_container_width=True, key="set_ping_btn"):
                 with st.spinner("Testing Sarvam API…"):
@@ -1974,6 +2905,47 @@ def render_settings() -> None:
                     st.success(msg)
                 else:
                     st.error(msg)
+        with sb3:
+            if st.button("🔊 Preview Voice", use_container_width=True, key="set_tts_preview_btn"):
+                greeting = SAMPLE_GREETINGS.get(selected_tts_lang, SAMPLE_GREETINGS["en-IN"])
+                with st.spinner("Generating voice preview…"):
+                    try:
+                        prev = VoiceService().synthesize(
+                            greeting,
+                            language_code=selected_tts_lang,
+                            speaker=selected_tts_speaker,
+                            codec=selected_tts_codec,
+                            pace=selected_tts_pace,
+                            filename_stem=f"donesprint-preview-{selected_tts_lang}",
+                        )
+                        st.session_state["tts_preview_clip"] = {
+                            "audio_bytes": prev.audio_bytes,
+                            "mime_type": prev.mime_type,
+                            "filename": prev.filename,
+                            "speaker": prev.speaker,
+                            "language_code": prev.language_code,
+                            "duration_sec": prev.duration_sec,
+                            "cached": prev.cached,
+                            "latency_ms": prev.latency_ms,
+                        }
+                    except (VoiceValidationError, SarvamServiceError) as exc:
+                        st.error(str(exc))
+
+        preview_clip = st.session_state.get("tts_preview_clip")
+        if preview_clip:
+            p_dur = f" · {preview_clip['duration_sec']:.1f}s" if preview_clip.get("duration_sec") else ""
+            p_cache = "cached" if preview_clip.get("cached") else f"{preview_clip.get('latency_ms', 0)} ms"
+            st.caption(f"Preview: `{preview_clip['speaker']}` · `{preview_clip['language_code']}`{p_dur} · {p_cache}")
+            pa1, pa2 = st.columns([2.6, 1.0])
+            pa1.audio(preview_clip["audio_bytes"], format=preview_clip["mime_type"])
+            pa2.download_button(
+                "Download",
+                data=preview_clip["audio_bytes"],
+                file_name=preview_clip["filename"],
+                mime=preview_clip["mime_type"],
+                use_container_width=True,
+                key="set_tts_preview_dl",
+            )
 
     with col2:
         usage = db.get_api_usage_summary()
@@ -2046,3 +3018,34 @@ def render_settings() -> None:
             """,
             unsafe_allow_html=True,
         )
+
+        recent_decisions = DecisionService(db=db).list_recent_decisions(limit=5)
+        if recent_decisions:
+            d_rows = "".join(
+                f"""
+                <tr style="border-top:1px solid rgba(148,163,184,0.12);">
+                    <td style="padding:6px;color:#E2E8F0;font-family:'JetBrains Mono',monospace;font-size:0.72rem;word-break:break-word;">{html.escape(str(d['decision_type']))}</td>
+                    <td style="padding:6px;color:#FCD34D;text-align:right;font-family:'JetBrains Mono',monospace;font-size:0.72rem;white-space:nowrap;">{int(round(float(d['top_probability'] or 0.0)*100))}%</td>
+                    <td style="padding:6px;color:#94A3B8;text-align:right;font-family:'JetBrains Mono',monospace;font-size:0.72rem;white-space:nowrap;">{int(d.get('latency_ms') or 0)} ms</td>
+                </tr>
+                """
+                for d in recent_decisions
+            )
+            st.markdown(
+                f"""
+                <div class="ds-card" style="padding:14px 16px;margin-top:10px;overflow-x:auto;">
+                    <div class="ds-card-title" style="margin-bottom:6px;">Recent Prism Decisions (Audit Log)</div>
+                    <table style="width:100%;border-collapse:collapse;table-layout:fixed;">
+                        <thead>
+                            <tr>
+                                <th style="width:58%;text-align:left;padding:4px 6px;color:#64748B;font-size:0.68rem;text-transform:uppercase;">Decision</th>
+                                <th style="width:20%;text-align:right;padding:4px 6px;color:#64748B;font-size:0.68rem;text-transform:uppercase;">Top Prob</th>
+                                <th style="width:22%;text-align:right;padding:4px 6px;color:#64748B;font-size:0.68rem;text-transform:uppercase;">Latency</th>
+                            </tr>
+                        </thead>
+                        <tbody>{d_rows}</tbody>
+                    </table>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )

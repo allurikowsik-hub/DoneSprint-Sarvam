@@ -279,7 +279,7 @@ class AgentOrchestratorService:
         system_prompt = load_prompt("system_prompt.txt")
         planner_prompt = load_prompt("agent_planner.txt")
         catalog = self.registry.describe_for_llm()
-        memory_block = self.history.format_context_for_prompt(cleaned_goal, limit=3)
+        memory_block = self.history.format_context_for_prompt(cleaned_goal, limit=3, use_semantic=True)
 
         user_msg = (
             f"USER GOAL: {cleaned_goal}\n"

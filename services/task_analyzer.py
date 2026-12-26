@@ -45,7 +45,7 @@ class TaskAnalyzerService:
 
         from services.history_service import HistoryService
 
-        memory_block = HistoryService(db=self.db).format_context_for_prompt(task, limit=3)
+        memory_block = HistoryService(db=self.db).format_context_for_prompt(task, limit=3, use_semantic=True)
 
         user_payload = f"Task: {task}"
         if extra_context and extra_context.strip():

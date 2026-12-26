@@ -33,6 +33,26 @@ def init_session_state() -> None:
         "task_context_draft": "",
         "last_analysis": None,          # dict with TaskAnalysisResult fields + raw_task + id
         "last_blocker_report": None,    # ProcrastinationReport dict
+        # Milestone 10: Saaras v4 voice input state
+        "last_voice_result": None,      # SpeechTranscriptionResult dict
+        "last_voice_audio_hash": None,  # SHA-256 hash to prevent duplicate STT calls
+        "voice_transcript_draft": "",   # Editable transcript text before submitting
+        "voice_mode": "codemix",
+        "voice_language": "unknown",
+        # Milestone 11: Bulbul v4 Flash TTS state
+        "tts_audio_clips": {},          # slot_key -> synthesized audio clip metadata + bytes
+        "tts_preview_clip": None,       # latest Settings voice preview clip
+        # Milestone 12: Mayura & Sarvam Translate state
+        "translation_cache": {},        # cache_sig -> translated display payload (never mutates originals)
+        "task_input_translation": None, # latest task-draft translation helper result
+        # Milestone 13: Sarvam Vision Document AI state
+        "active_doc_job": None,         # DocumentJobStatus dict currently being tracked
+        "last_doc_extraction": None,    # DocumentExtractionResult dict awaiting user review
+        "doc_task_prompt_draft": "",    # Editable task prompt derived from reviewed extraction
+        "doc_source_reference": "",     # Preserved source doc reference attached to tasks/plans
+        # Milestone 15: Sarvam Prism advisory decision state
+        "last_prism_triage": None,      # TaskDecisionResult dict (advisory only)
+        "last_prism_plan_score": None,  # PlanQualityDecision dict (advisory only)
         # Feature 3 state
         "action_prefill_tool": "generate_interview_questions",
         "action_prefill_topic": "",

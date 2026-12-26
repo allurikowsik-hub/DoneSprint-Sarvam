@@ -179,6 +179,76 @@ class SarvamClientService:
         except SarvamConfigError:
             return False
 
+    def get_sdk_client(self) -> Any:
+        """Public accessor returning the shared initialized SarvamAI SDK client."""
+        return self._get_client()
+
+    def resolve_model_id(self, env_var: str, default: str, setting_key: Optional[str] = None) -> str:
+        """Resolve a non-secret Sarvam model ID from settings, env, or Streamlit secrets."""
+        load_dotenv(BASE_DIR / ".env", override=False)
+        if setting_key:
+            try:
+                saved = self.db.get_setting(setting_key)
+                if saved and saved.strip():
+                    return saved.strip()
+            except Exception:
+                pass
+        return (
+            os.getenv(env_var, "").strip()
+            or self._read_st_secret(env_var)
+            or default
+        )
+
+    def record_usage(
+        self,
+        *,
+        feature: str,
+        model: str,
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
+        total_tokens: int = 0,
+        success: bool = True,
+        error_message: Optional[str] = None,
+        latency_ms: int = 0,
+    ) -> None:
+        """Public telemetry hook so multimodal services log into api_usage_logs uniformly."""
+        self._safe_log(feature, model, prompt_tokens, completion_tokens, total_tokens, success, error_message, latency_ms)
+
+    def translate_error(self, exc: Exception) -> str:
+        """Public user-safe error translator for multimodal services."""
+        return self._translate_exception(exc)
+
+    def post_token_factory_json(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        *,
+        timeout: Optional[float] = None,
+    ) -> dict[str, Any]:
+        """POST JSON to a Sarvam Token Factory `/v2/*` endpoint using encapsulated Bearer auth."""
+        import httpx
+
+        api_key = self._resolve_api_key()
+        clean_path = "/" + str(path or "").lstrip("/")
+        url = f"https://api.sarvam.ai{clean_path}"
+        resp = httpx.post(
+            url,
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+            timeout=timeout if timeout is not None else self.timeout,
+        )
+        if resp.status_code >= 400:
+            err = Exception(f"Token Factory HTTP {resp.status_code}")
+            err.status_code = resp.status_code  # type: ignore[attr-defined]
+            raise err
+        data = resp.json()
+        if not isinstance(data, dict):
+            raise SarvamResponseError("Token Factory returned a non-object JSON payload.")
+        return data
+
     def _get_client(self) -> Any:
         if self._sdk_client is not None:
             return self._sdk_client

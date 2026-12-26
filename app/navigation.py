@@ -5,7 +5,14 @@ from __future__ import annotations
 import html
 import streamlit as st
 
-from app.state import NAV_PAGES, apply_pending_navigation, navigate_to, sign_out_session
+try:
+    from app.state import NAV_PAGES, apply_pending_navigation, navigate_to, sign_out_session
+except ImportError:
+    import importlib
+    import app.state as _stale_app_state
+
+    importlib.reload(_stale_app_state)
+    from app.state import NAV_PAGES, apply_pending_navigation, navigate_to, sign_out_session
 from services.auth_service import SupabaseAuthService
 from services.focus_sprint import compute_remaining_seconds, format_mm_ss
 from services.sarvam_client import get_sarvam_client

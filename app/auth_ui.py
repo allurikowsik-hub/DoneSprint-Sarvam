@@ -9,7 +9,15 @@ from typing import Optional
 
 import streamlit as st
 
-from app.state import set_authenticated_session, sign_out_session
+try:
+    from app.state import set_authenticated_session, sign_out_session
+except ImportError:
+    import importlib
+    import app.state as _stale_app_state
+
+    importlib.reload(_stale_app_state)
+    from app.state import set_authenticated_session, sign_out_session
+
 from services.auth_service import AuthError, AuthSession, SupabaseAuthService
 
 

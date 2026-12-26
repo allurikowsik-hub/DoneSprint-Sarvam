@@ -183,6 +183,22 @@ class SarvamClientService:
         """Public accessor returning the shared initialized SarvamAI SDK client."""
         return self._get_client()
 
+    def get_doc_ai_sdk_client(self) -> Any:
+        """Return a SarvamAI SDK client strictly using `api-subscription-key` (no Bearer header).
+
+        Sarvam's `/doc-ai/v1/*` endpoints reject `Authorization: Bearer` tokens, so
+        Document AI calls must omit the Bearer header to match the official API spec.
+        """
+        if self._sdk_client is not None:
+            return self._sdk_client
+        api_key = self._resolve_api_key()
+        from sarvamai import SarvamAI
+
+        return SarvamAI(
+            api_subscription_key=api_key,
+            timeout=self.timeout,
+        )
+
     def resolve_model_id(self, env_var: str, default: str, setting_key: Optional[str] = None) -> str:
         """Resolve a non-secret Sarvam model ID from settings, env, or Streamlit secrets."""
         load_dotenv(BASE_DIR / ".env", override=False)
@@ -409,23 +425,54 @@ class SarvamClientService:
             pass
 
     @staticmethod
+    def _extract_error_detail(exc: Exception) -> str:
+        """Safely pull error code/message/request_id from SDK exception body without leaking keys."""
+        body = getattr(exc, "body", None)
+        parts: list[str] = []
+        if isinstance(body, dict):
+            err = body.get("error") if isinstance(body.get("error"), dict) else body
+            code = err.get("code")
+            msg = err.get("message") or err.get("detail")
+            req_id = err.get("request_id") or body.get("request_id")
+            if code:
+                parts.append(str(code))
+            if msg:
+                parts.append(str(msg)[:180])
+            if req_id:
+                parts.append(f"request_id={req_id}")
+        elif isinstance(body, str) and body.strip():
+            parts.append(body.strip()[:180])
+        detail = " · ".join(parts)
+        # Extra safeguard: never echo anything resembling an API key
+        detail = re.sub(r"sk_[A-Za-z0-9_-]+", "[REDACTED]", detail)
+        return detail
+
+    @staticmethod
     def _translate_exception(exc: Exception) -> str:
         """Convert SDK/network exceptions into actionable, non-leaking user messages."""
         status_code = getattr(exc, "status_code", None)
         name = type(exc).__name__
-        if status_code == 401 or status_code == 403:
-            return "Sarvam API authentication failed (HTTP 401/403). Verify your SARVAM_API_KEY in .env."
+        detail = SarvamClientService._extract_error_detail(exc)
+        suffix = f" ({detail})" if detail else ""
+        if status_code == 401:
+            return f"Sarvam API authentication failed (HTTP 401). Verify your SARVAM_API_KEY in .env or Streamlit Cloud Secrets{suffix}."
+        if status_code == 403:
+            return f"Sarvam API access forbidden (HTTP 403). Verify your SARVAM_API_KEY, permissions, or model access in .env / Streamlit Cloud Secrets{suffix}."
+        if status_code == 402:
+            return f"Sarvam API credits exhausted (HTTP 402). Add credits in the Sarvam Dashboard{suffix}."
+        if status_code == 413:
+            return f"Uploaded file is too large for Sarvam AI (HTTP 413){suffix}."
         if status_code == 429:
-            return "Sarvam API rate limit reached (HTTP 429). Wait a few seconds and try again."
+            return f"Sarvam API rate limit reached (HTTP 429). Wait a few seconds and try again{suffix}."
         if status_code == 503 or status_code == 502 or status_code == 504:
-            return "Sarvam AI service is temporarily busy. Please retry in a moment."
+            return f"Sarvam AI service is temporarily busy (HTTP {status_code}). Please retry in a moment."
         if status_code == 400:
-            return "Sarvam AI rejected the request parameters (HTTP 400). Check the selected model in Settings."
+            return f"Sarvam AI rejected the request parameters (HTTP 400){suffix}."
         if "Timeout" in name or "timed out" in str(exc).lower():
             return "Request to Sarvam AI timed out. Check your internet connection and try again."
         if "Connect" in name or "network" in str(exc).lower() or "dns" in str(exc).lower():
             return "Could not reach Sarvam AI servers. Verify your network connection."
-        return f"Sarvam AI request failed ({name}). Please try again."
+        return f"Sarvam AI request failed ({name}){suffix}. Please try again."
 
 
 def get_sarvam_client() -> SarvamClientService:

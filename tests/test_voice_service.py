@@ -192,11 +192,11 @@ def test_empty_audio_and_api_error_are_handled_and_logged(tmp_path: Path):
     err = Exception("Unauthorized")
     err.status_code = 401  # type: ignore[attr-defined]
     svc_err, _, _ = _make_service(tmp_path / "err", side_effect=err)
-    with pytest.raises(SarvamServiceError, match="401/403"):
+    with pytest.raises(SarvamServiceError, match="401"):
         svc_err.synthesize("Hello", save_metadata=True)
     failed_row = svc_err.list_recent_syntheses()[0]
     assert failed_row["status"] == "failed"
-    assert "401/403" in (failed_row["error_message"] or "")
+    assert "401" in (failed_row["error_message"] or "")
 
 
 def test_preferred_voice_settings_fallback_and_persistence(tmp_path: Path):

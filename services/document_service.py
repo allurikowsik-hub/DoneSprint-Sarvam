@@ -34,7 +34,7 @@ from services.sarvam_client import (
     get_sarvam_client,
 )
 
-DEFAULT_VISION_MODEL = "sarvam-vision"
+DEFAULT_VISION_MODEL = "sarvam-vision-v1"
 MAX_DOCUMENT_BYTES = 20 * 1024 * 1024  # 20 MB safe app cap (API allows 100 MiB)
 UPLOADS_DIR = BASE_DIR / "data" / "uploads"
 
@@ -324,9 +324,15 @@ class DocumentService:
         return self._db if self._db is not None else get_db()
 
     def get_model(self) -> str:
-        if self._explicit_model:
-            return self._explicit_model.strip()
-        return self.ai.resolve_model_id("SARVAM_VISION_MODEL", DEFAULT_VISION_MODEL, setting_key="sarvam_vision_model")
+        raw = (
+            self._explicit_model.strip()
+            if self._explicit_model
+            else self.ai.resolve_model_id("SARVAM_VISION_MODEL", DEFAULT_VISION_MODEL, setting_key="sarvam_vision_model")
+        )
+        # Sarvam /doc-ai/v1/job/parse rejects 'sarvam-vision' with 400 MODEL_INVALID; default is 'sarvam-vision-v1'.
+        if not raw or raw == "sarvam-vision":
+            return DEFAULT_VISION_MODEL
+        return raw
 
     def _store_upload_file(self, file_bytes: bytes, safe_name: str, file_hash: str) -> Path:
         self._uploads_dir.mkdir(parents=True, exist_ok=True)
@@ -428,7 +434,7 @@ class DocumentService:
 
         t0 = time.perf_counter()
         try:
-            sdk_client = self.ai.get_sdk_client()
+            sdk_client = self.ai.get_doc_ai_sdk_client()
             job = sdk_client.doc_ai.parse(
                 file=[(safe_name, io.BytesIO(file_bytes), resolved_mime)],
                 language=lang,
@@ -512,7 +518,7 @@ class DocumentService:
 
         t0 = time.perf_counter()
         try:
-            sdk_client = self.ai.get_sdk_client()
+            sdk_client = self.ai.get_doc_ai_sdk_client()
             kwargs: dict[str, Any] = {
                 "file": [(safe_name, io.BytesIO(file_bytes), resolved_mime)],
                 "schema": json.dumps(extract_schema),
@@ -580,7 +586,7 @@ class DocumentService:
         if not row:
             raise DocumentValidationError(f"Unknown Document AI job_id: {job_id}")
         try:
-            sdk_client = self.ai.get_sdk_client()
+            sdk_client = self.ai.get_doc_ai_sdk_client()
             st_resp = sdk_client.doc_ai.get_status(job_id=job_id)
             status = str(getattr(st_resp, "status", "processing") or "processing").lower()
             raw_progress = getattr(st_resp, "progress", None)
@@ -662,7 +668,7 @@ class DocumentService:
 
         operation = row["operation"]
         t0 = time.perf_counter()
-        sdk_client = self.ai.get_sdk_client()
+        sdk_client = self.ai.get_doc_ai_sdk_client()
         extracted_text = ""
         structured_data: dict[str, Any] = {}
         page_count = 0

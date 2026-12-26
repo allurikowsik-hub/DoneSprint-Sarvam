@@ -147,3 +147,29 @@ def test_timeout_and_failed_job_handling(tmp_path: Path):
     uploads = svc.list_recent_uploads()
     assert Path(uploads[0]["safe_stored_path"]).is_file()
     assert json.dumps(uploads[0]).find("%PDF-") == -1
+
+
+def test_model_normalization_and_error_diagnostics(tmp_path: Path):
+    db = Database(tmp_path / "norm.db")
+    ai = SarvamClientService(api_key="test-key", db=db, sdk_client=MagicMock())
+    svc = DocumentService(ai_client=ai, db=db, model="sarvam-vision", uploads_dir=tmp_path / "uploads")
+    assert svc.get_model() == "sarvam-vision-v1"
+
+    err_403 = Exception("Forbidden")
+    err_403.status_code = 403  # type: ignore[attr-defined]
+    err_403.body = {"error": {"code": "invalid_api_key_error", "message": "Rejected key sk_secret12345", "request_id": "req-403"}}  # type: ignore[attr-defined]
+    msg_403 = SarvamClientService._translate_exception(err_403)
+    assert "HTTP 403" in msg_403
+    assert "invalid_api_key_error" in msg_403
+    assert "req-403" in msg_403
+    assert "sk_secret12345" not in msg_403
+    assert "[REDACTED]" in msg_403
+    assert "Streamlit Cloud Secrets" in msg_403
+
+    err_402 = Exception("Payment Required")
+    err_402.status_code = 402  # type: ignore[attr-defined]
+    err_402.body = {"code": "insufficient_quota_error", "message": "No credits available"}  # type: ignore[attr-defined]
+    msg_402 = SarvamClientService._translate_exception(err_402)
+    assert "HTTP 402" in msg_402
+    assert "credits exhausted" in msg_402.lower()
+

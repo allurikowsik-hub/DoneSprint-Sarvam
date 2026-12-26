@@ -128,7 +128,7 @@ Open `http://localhost:8501` in your browser.
    SARVAM_TTS_MODEL = "bulbul:v4-flash"
    SARVAM_TRANSLATION_MODEL = "mayura:v1"
    SARVAM_FORMAL_TRANSLATION_MODEL = "sarvam-translate:v1"
-   SARVAM_VISION_MODEL = "sarvam-vision"
+   SARVAM_VISION_MODEL = "sarvam-vision-v1"
    SARVAM_EMBEDDING_MODEL = "embeddinggemma-2"
    SARVAM_DECISION_MODEL = "sarvam-prism"
    ```

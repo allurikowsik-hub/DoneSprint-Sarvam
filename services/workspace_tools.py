@@ -22,7 +22,6 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field
 
 from database.db import utc_now_iso
-from services.agent_orchestrator import compute_contract_status, _summarize_contract_outcome
 from services.history_service import HistoryService
 from services.models import (
     ChecklistItem,
@@ -285,6 +284,8 @@ class ChecklistExecutorService:
                     f"Cannot complete '{item_id}' before finishing dependencies: {', '.join(pending_deps)}."
                 )
 
+        from services.agent_orchestrator import _summarize_contract_outcome, compute_contract_status
+
         now = utc_now_iso()
         updated_items = [
             i.model_copy(
@@ -365,6 +366,9 @@ class ProjectAuditReport(BaseModel):
     missing_deliverables: list[dict[str, str]] = Field(default_factory=list)
     has_tests_dir: bool = False
     has_dependency_manifest: bool = False
+    readme_completeness: str = "missing"
+    readme_issues: list[str] = Field(default_factory=list)
+    organization_issues: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
 
 
@@ -388,13 +392,17 @@ class ProjectCompletionAssistant:
     ) -> ProjectAuditReport:
         ws = validate_authorized_workspace(workspace_dir, allowed_root=allowed_root)
         collected: list[Path] = []
+        sensitive_detected: list[str] = []
         for path in sorted(ws.rglob("*")):
             if len(collected) >= max_files:
                 break
             rel_parts = set(path.relative_to(ws).parts)
             if rel_parts & IGNORED_DIRS:
                 continue
-            if path.is_file() and path.name.lower() not in {".env", ".env.local", "secrets.toml"}:
+            if path.is_file():
+                if path.name.lower() in SECRET_FILE_NAMES or path.name.lower().endswith((".pem", ".key", ".p12")):
+                    sensitive_detected.append(str(path.relative_to(ws)))
+                    continue
                 collected.append(path)
 
         rel_names_lower = {p.name.lower(): str(p.relative_to(ws)) for p in collected}
@@ -408,6 +416,37 @@ class ProjectCompletionAssistant:
             else:
                 missing.append({"deliverable": fname, "reason": purpose})
 
+        # README completeness analysis (read-only)
+        readme_issues: list[str] = []
+        readme_status = "missing"
+        readme_path = ws / "README.md"
+        if not readme_path.is_file() and "readme.md" in rel_names_lower:
+            readme_path = ws / rel_names_lower["readme.md"]
+        if readme_path.is_file():
+            try:
+                rm_txt = readme_path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                rm_txt = ""
+            stripped = rm_txt.strip()
+            has_heading = bool(re.search(r"^#{1,3}\s+\S+", stripped, flags=re.MULTILINE))
+            has_setup = bool(re.search(r"(install|setup|quick start|getting started|requirements)", stripped, flags=re.IGNORECASE))
+            has_usage = bool(re.search(r"(usage|run|example|how to|command)", stripped, flags=re.IGNORECASE))
+            if not has_heading:
+                readme_issues.append("README lacks Markdown section headings.")
+            if not has_setup:
+                readme_issues.append("README lacks installation or environment setup instructions.")
+            if not has_usage:
+                readme_issues.append("README lacks usage/run instructions.")
+            if len(stripped) < 120:
+                readme_issues.append(f"README is very brief ({len(stripped)} chars).")
+                readme_status = "minimal"
+            elif readme_issues:
+                readme_status = "adequate"
+            else:
+                readme_status = "detailed"
+        else:
+            readme_issues.append("README.md is missing.")
+
         has_tests = bool(top_dirs_lower & {"tests", "test", "__tests__"})
         has_manifest = any(
             m in rel_names_lower for m in ("requirements.txt", "pyproject.toml", "package.json", "cargo.toml", "go.mod")
@@ -418,6 +457,24 @@ class ProjectCompletionAssistant:
         if not has_manifest:
             warnings.append("No dependency manifest (requirements.txt / pyproject.toml / package.json) detected.")
 
+        # Organization issues check
+        org_issues: list[str] = []
+        loose_root_files = [
+            p for p in ws.iterdir()
+            if p.is_file() and not _is_secret_or_dotfile(p)
+            and p.name.lower() not in {"readme.md", "license", "requirements.txt", "pyproject.toml", "package.json", ".gitignore", ".env.example"}
+        ]
+        if len(loose_root_files) > 10:
+            org_issues.append(f"High root-level clutter: {len(loose_root_files)} loose non-config files in workspace root.")
+        temp_files = [str(p.relative_to(ws)) for p in collected if p.suffix.lower() in {".tmp", ".bak", ".swp"} or p.name.startswith("~")]
+        if temp_files:
+            org_issues.append(f"Temporary/backup files found: {', '.join(temp_files[:5])}.")
+        if sensitive_detected and ".gitignore" not in present:
+            org_issues.append(f"Sensitive file(s) present ({', '.join(sensitive_detected[:3])}) without a .gitignore file.")
+        if readme_issues:
+            warnings.extend(readme_issues)
+        warnings.extend(org_issues)
+
         return ProjectAuditReport(
             workspace_dir=str(ws),
             scanned_files=len(collected),
@@ -425,6 +482,9 @@ class ProjectCompletionAssistant:
             missing_deliverables=missing,
             has_tests_dir=has_tests,
             has_dependency_manifest=has_manifest,
+            readme_completeness=readme_status,
+            readme_issues=readme_issues,
+            organization_issues=org_issues,
             warnings=warnings,
         )
 
@@ -647,3 +707,167 @@ class FileOrganizerService:
             verification_evidence=evidence + [f"FAIL {e}" for e in errors],
             error_message="; ".join(errors) if errors else None,
         )
+
+
+def format_project_audit_markdown(report: ProjectAuditReport, project_goal: str = "") -> str:
+    """Format a verified ProjectAuditReport into a concrete, evidence-backed Markdown report."""
+    lines = [
+        f"# Project Workspace Audit — {Path(report.workspace_dir).name}",
+        "",
+        f"- **Authorized Workspace:** `{report.workspace_dir}`",
+        f"- **Scanned Files:** {report.scanned_files}",
+        f"- **README Completeness:** `{report.readme_completeness}`",
+        f"- **Tests Directory Detected:** {'Yes' if report.has_tests_dir else 'No'}",
+        f"- **Dependency Manifest Detected:** {'Yes' if report.has_dependency_manifest else 'No'}",
+    ]
+    if project_goal.strip():
+        lines.append(f"- **Audit Goal:** {project_goal.strip()}")
+
+    lines.extend(["", "## Core Deliverables Status", ""])
+    for item in report.present_deliverables:
+        lines.append(f"- [x] `{item}` — Present")
+    for miss in report.missing_deliverables:
+        lines.append(f"- [ ] `{miss['deliverable']}` — Missing ({miss['reason']})")
+
+    lines.extend(["", "## README & Documentation Review", ""])
+    if report.readme_issues:
+        for issue in report.readme_issues:
+            lines.append(f"- {issue}")
+    else:
+        lines.append("- README.md includes headings, installation/setup guidance, and usage instructions.")
+
+    lines.extend(["", "## Organization & Quality Warnings", ""])
+    if report.organization_issues or report.warnings:
+        seen: set[str] = set()
+        for w in report.organization_issues + report.warnings:
+            if w not in seen:
+                seen.add(w)
+                lines.append(f"- {w}")
+    else:
+        lines.append("- No project organization issues detected.")
+
+    return "\n".join(lines).strip()
+
+
+def format_organization_preview_markdown(plan: OrganizationPlan) -> str:
+    """Format a FileOrganizerService preview plan before any files are moved."""
+    lines = [
+        f"# Workspace Organization Preview — {Path(plan.workspace_dir).name}",
+        "",
+        f"- **Authorized Workspace:** `{plan.workspace_dir}`",
+        f"- **Planned Moves:** {len(plan.moves)} file(s)",
+        f"- **Protected / Skipped Files:** {len(plan.skipped_files)}",
+        "- **Policy:** Non-destructive moves only (no deletions, no silent overwrites; dotfiles/secrets preserved).",
+        "",
+    ]
+    if plan.moves:
+        lines.extend(
+            [
+                "| File | Category | Proposed Destination |",
+                "| --- | --- | --- |",
+            ]
+        )
+        for mv in plan.moves:
+            rel_dest = f"{mv.category}/{Path(mv.destination_path).name}"
+            lines.append(f"| `{mv.source_name}` | {mv.category} | `{rel_dest}` |")
+    else:
+        lines.append("Workspace top-level directory is already clean — 0 moves needed.")
+
+    if plan.skipped_files:
+        lines.extend(["", "## Skipped Protected Files", ""])
+        for sk in plan.skipped_files:
+            lines.append(f"- `{sk}`")
+
+    return "\n".join(lines).strip()
+
+
+def format_organization_result_markdown(
+    plan: OrganizationPlan,
+    record: ExecutionActionRecord,
+) -> str:
+    """Format a post-approval FileOrganizerService execution & location verification report."""
+    lines = [
+        f"# Workspace Organization Execution Report — {Path(plan.workspace_dir).name}",
+        "",
+        f"- **Authorized Workspace:** `{plan.workspace_dir}`",
+        f"- **Plan ID:** `{plan.plan_id}`",
+        f"- **Execution Status:** `{record.status}`",
+        f"- **Verification Status:** `{record.verification_status}`",
+        "",
+        "## Verified Move Evidence",
+        "",
+    ]
+    for ev in record.verification_evidence:
+        lines.append(f"- {ev}")
+    if plan.skipped_files:
+        lines.extend(["", "## Protected Files Untouched", ""])
+        for sk in plan.skipped_files:
+            lines.append(f"- `{sk}`")
+    return "\n".join(lines).strip()
+
+
+def format_checklist_report_markdown(
+    contract: TaskOutcomeContract,
+    progress: ChecklistProgress,
+    note: str = "",
+) -> str:
+    """Render checklist state cleanly distinguishing independently verified vs user-confirmed completion."""
+    agent_items = [i for i in contract.checklist_items if i.actor_type == "agent"]
+    user_items = [i for i in contract.checklist_items if i.actor_type == "user"]
+
+    lines = [
+        f"# Task Checklist Execution Report — {contract.task_title}",
+        "",
+        f"- **Contract ID:** `{contract.contract_id}`",
+        f"- **Overall Contract Status:** `{contract.execution_status}`",
+        f"- **Overall Progress:** {progress.completed}/{progress.total} items completed ({progress.percent}%)",
+        f"- **Blocked Items:** {len(progress.blocked_ids)}",
+        f"- **Ready Next Items:** {', '.join(progress.ready_item_ids) if progress.ready_item_ids else 'None'}",
+    ]
+    if note.strip():
+        lines.append(f"- **Execution Note:** {note.strip()}")
+
+    lines.extend(["", "## Completion Distinction", ""])
+    lines.append(
+        "- **Independently Verified Completion (Agent):** Verified by deterministic structural/file checks; "
+        "cannot be manually marked complete without tool verification."
+    )
+    lines.append(
+        "- **User-Confirmed Completion (User):** Explicitly confirmed by the user with optional supporting evidence."
+    )
+
+    if agent_items:
+        lines.extend(
+            [
+                "",
+                "## Agent Actions (Independently Verified)",
+                "",
+                "| ID | Action | Status | Evidence |",
+                "| --- | --- | --- | --- |",
+            ]
+        )
+        for item in agent_items:
+            vlabel = "independently verified" if item.status == "completed" else item.status
+            lines.append(f"| `{item.item_id}` | {item.title} | {vlabel} | {item.evidence or '—'} |")
+
+    lines.extend(
+        [
+            "",
+            "## User Checklist Items (User-Confirmed with Evidence)",
+            "",
+            "| ID | Step | Depends On | Status | Evidence |",
+            "| --- | --- | --- | --- | --- |",
+        ]
+    )
+    for item in user_items:
+        deps = ", ".join(item.depends_on) if item.depends_on else "None"
+        ulabel = "user-confirmed" if item.status == "completed" else item.status
+        lines.append(f"| `{item.item_id}` | {item.title} | {deps} | {ulabel} | {item.evidence or '—'} |")
+
+    if progress.unfinished_dependencies:
+        lines.extend(["", "## Waiting on Unfinished Dependencies", ""])
+        for iid, deps in progress.unfinished_dependencies.items():
+            lines.append(f"- `{iid}` waiting on: {', '.join(deps)}")
+
+    return "\n".join(lines).strip()
+

@@ -29,6 +29,7 @@ from typing import Any, Optional, Type
 from pydantic import BaseModel
 
 from database.db import Database, get_db, utc_now_iso
+from services.auth_service import safe_user_dir_segment
 from services.models import (
     ActionProposal,
     ActionProposalLLMOutput,
@@ -177,6 +178,12 @@ def sanitize_filename(raw_name: str, fallback_prefix: str = "donesprint_output")
 def recommend_action_for_task(task_text: str) -> str:
     """Lightweight deterministic heuristic to suggest an action tool without burning API credits."""
     low = (task_text or "").lower()
+    if any(k in low for k in ("audit project", "audit workspace", "missing documentation", "check readme", "project audit")):
+        return "audit_project_workspace"
+    if any(k in low for k in ("organize files", "organize workspace", "organize folder", "sort files", "clean up folder")):
+        return "organize_workspace_files"
+    if any(k in low for k in ("checklist", "track progress", "task checklist")):
+        return "execute_checklist"
     if any(k in low for k in ("interview tomorrow", "prepare for interview", "interview package", "full interview")):
         return "build_interview_package"
     if any(k in low for k in ("interview", "mock interview", "coding round", "hr question", "resume q")):
@@ -185,7 +192,7 @@ def recommend_action_for_task(task_text: str) -> str:
         return "create_schedule_plan"
     if any(k in low for k in ("resume", "cv", "assignment", "essay", "report", "sop", "cover letter", "proposal")):
         return "create_action_guide"
-    if any(k in low for k in ("meeting summary", "study notes", "checklist", "action plan")):
+    if any(k in low for k in ("meeting summary", "study notes", "action plan")):
         return "create_document"
     if any(k in low for k in ("readme", "documentation", "github repo", "portfolio", "college project", "app docs")):
         return "create_project_readme"
@@ -271,6 +278,72 @@ class ActionEngineService:
             approved=False,
         )
 
+    def _user_output_dir(self) -> Path:
+        uid = self.db.user_id
+        if not uid:
+            raise PermissionError("Authentication required to save or access generated deliverables.")
+        user_dir = (self.output_dir / safe_user_dir_segment(uid)).resolve()
+        user_dir.mkdir(parents=True, exist_ok=True)
+        return user_dir
+
+    def save_markdown_artifact(
+        self,
+        *,
+        action_type: str,
+        title: str,
+        explanation: str,
+        filename: str,
+        content_markdown: str,
+        input_payload: dict[str, Any],
+        user_approved: bool,
+        companion_files: Optional[list[str]] = None,
+    ) -> tuple[str, str, int]:
+        """Persist an approved Markdown deliverable to per-user generated/, storage, and DB."""
+        if not user_approved:
+            raise ActionEngineError("Explicit user approval is required before saving an artifact.")
+
+        final_content = (content_markdown or "").strip()
+        if len(final_content) < 10:
+            raise ActionEngineError("Cannot save an empty deliverable.")
+
+        user_dir = self._user_output_dir()
+        safe_name = sanitize_filename(filename, fallback_prefix=action_type)
+        target_path = (user_dir / safe_name).resolve()
+        if user_dir not in target_path.parents:
+            raise ActionEngineError("Unsafe file path rejected.")
+
+        if target_path.exists():
+            stem = target_path.stem
+            suffix = target_path.suffix
+            counter = 2
+            while (user_dir / f"{stem}_{counter}{suffix}").exists():
+                counter += 1
+            safe_name = f"{stem}_{counter}{suffix}"
+            target_path = (user_dir / safe_name).resolve()
+
+        md_payload = final_content + "\n"
+        target_path.write_text(md_payload, encoding="utf-8")
+        self.db.upload_user_blob(
+            f"generated/{safe_name}",
+            md_payload.encode("utf-8"),
+            content_type="text/markdown; charset=utf-8",
+        )
+
+        record_id = self.db.insert_row(
+            "generated_actions",
+            {
+                "action_type": action_type,
+                "title": title,
+                "explanation": explanation,
+                "filename": safe_name,
+                "file_path": str(target_path),
+                "input_payload_json": json.dumps(input_payload),
+                "content_markdown": final_content,
+                "approved_at": utc_now_iso(),
+            },
+        )
+        return safe_name, str(target_path), int(record_id)
+
     def approve_and_save(
         self,
         proposal: ActionProposal,
@@ -279,7 +352,7 @@ class ActionEngineService:
         edited_markdown: Optional[str] = None,
         custom_filename: Optional[str] = None,
     ) -> ActionProposal:
-        """Save a reviewed proposal to generated/ and SQLite ONLY after explicit user approval."""
+        """Save a reviewed proposal to user-scoped generated/ and storage ONLY after explicit approval."""
         if not user_approved:
             raise ActionEngineError("Explicit user approval is required before saving an AI-generated action.")
 
@@ -287,26 +360,17 @@ class ActionEngineService:
         self.get_tool(proposal.action_type)
 
         final_content = (edited_markdown if edited_markdown is not None else proposal.content_markdown).strip()
-        if len(final_content) < 10:
-            raise ActionEngineError("Cannot save an empty deliverable.")
-
-        safe_name = sanitize_filename(custom_filename or proposal.filename, fallback_prefix=proposal.action_type)
-        target_path = (self.output_dir / safe_name).resolve()
-        root_resolved = self.output_dir.resolve()
-        if root_resolved not in target_path.parents:
-            raise ActionEngineError("Unsafe file path rejected.")
-
-        # Avoid silently overwriting an existing file by appending a short numeric suffix
-        if target_path.exists():
-            stem = target_path.stem
-            suffix = target_path.suffix
-            counter = 2
-            while (self.output_dir / f"{stem}_{counter}{suffix}").exists():
-                counter += 1
-            safe_name = f"{stem}_{counter}{suffix}"
-            target_path = (self.output_dir / safe_name).resolve()
-
-        target_path.write_text(final_content + "\n", encoding="utf-8")
+        safe_name, target_str, record_id = self.save_markdown_artifact(
+            action_type=proposal.action_type,
+            title=proposal.title,
+            explanation=proposal.explanation,
+            filename=custom_filename or proposal.filename,
+            content_markdown=final_content,
+            input_payload=proposal.input_payload,
+            user_approved=True,
+        )
+        user_dir = self._user_output_dir()
+        target_path = Path(target_str)
 
         companion_files: list[str] = []
         if proposal.action_type == "create_schedule_plan" and proposal.input_payload.get("export_ics", True):
@@ -321,29 +385,14 @@ class ActionEngineService:
                 days=int(proposal.input_payload.get("days") or 2),
             )
             ics_path = target_path.with_suffix(".ics").resolve()
-            if root_resolved in ics_path.parents:
+            if user_dir in ics_path.parents:
                 ics_path.write_text(ics_content, encoding="utf-8")
+                self.db.upload_user_blob(
+                    f"generated/{ics_path.name}",
+                    ics_content.encode("utf-8"),
+                    content_type="text/calendar; charset=utf-8",
+                )
                 companion_files.append(str(ics_path))
-
-        record_id = self.db.execute(
-            """
-            INSERT INTO generated_actions (
-                action_type, title, explanation, filename, file_path,
-                input_payload_json, content_markdown, approved_at
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                proposal.action_type,
-                proposal.title,
-                proposal.explanation,
-                safe_name,
-                str(target_path),
-                json.dumps(proposal.input_payload),
-                final_content,
-                utc_now_iso(),
-            ),
-        )
 
         return proposal.model_copy(
             update={
@@ -356,22 +405,82 @@ class ActionEngineService:
             }
         )
 
+    def read_user_artifact_bytes(
+        self,
+        *,
+        record_id: Optional[int] = None,
+        filename: Optional[str] = None,
+        saved_path: Optional[str] = None,
+    ) -> Optional[tuple[bytes, str]]:
+        """Read a user-owned generated deliverable safely. Never reads outside the current user's directory."""
+        user_dir = self._user_output_dir()
+        resolved_name: Optional[str] = None
+        fallback_markdown: Optional[str] = None
+
+        if record_id is not None:
+            row = self.db.select_one("generated_actions", filters={"id": int(record_id)})
+            if not row:
+                return None
+            resolved_name = Path(str(row.get("filename") or "deliverable.md")).name
+            fallback_markdown = row.get("content_markdown")
+            row_path = Path(str(row.get("file_path") or "")).resolve() if row.get("file_path") else None
+            if row_path and user_dir in row_path.parents and row_path.is_file():
+                return row_path.read_bytes(), resolved_name
+
+        if saved_path:
+            candidate = Path(saved_path).resolve()
+            if user_dir in candidate.parents:
+                if candidate.is_file():
+                    return candidate.read_bytes(), candidate.name
+                resolved_name = resolved_name or candidate.name
+            else:
+                # Reject cross-user or external path access even if the file exists on disk.
+                return None
+
+        if filename:
+            safe_base = Path(filename).name
+            if not safe_base or safe_base in {".", ".."}:
+                return None
+            resolved_name = resolved_name or safe_base
+            candidate = (user_dir / safe_base).resolve()
+            if user_dir in candidate.parents and candidate.is_file():
+                return candidate.read_bytes(), safe_base
+
+        if resolved_name:
+            blob = self.db.download_user_blob(f"generated/{resolved_name}")
+            if blob is not None:
+                return blob, resolved_name
+            if fallback_markdown:
+                return (str(fallback_markdown) + "\n").encode("utf-8"), resolved_name
+
+        return None
+
     def list_saved_actions(self, limit: int = 30) -> list[dict[str, Any]]:
-        rows = self.db.fetch_all(
-            "SELECT * FROM generated_actions ORDER BY approved_at DESC LIMIT ?",
-            (int(limit),),
+        return self.db.select_rows(
+            "generated_actions",
+            order_by="approved_at",
+            desc=True,
+            limit=int(limit),
         )
-        return rows
 
     def delete_saved_action(self, record_id: int) -> bool:
-        row = self.db.fetch_one("SELECT file_path FROM generated_actions WHERE id = ?", (int(record_id),))
+        user_dir = self._user_output_dir()
+        row = self.db.select_one("generated_actions", filters={"id": int(record_id)})
         if not row:
             return False
-        file_path = Path(row["file_path"]).resolve()
+        file_path = Path(str(row.get("file_path") or "")).resolve()
         try:
-            if self.output_dir.resolve() in file_path.parents and file_path.is_file():
+            if user_dir in file_path.parents and file_path.is_file():
                 file_path.unlink()
+            ics_path = file_path.with_suffix(".ics").resolve()
+            if user_dir in ics_path.parents and ics_path.is_file():
+                ics_path.unlink()
         except OSError:
             pass
-        self.db.execute("DELETE FROM generated_actions WHERE id = ?", (int(record_id),))
-        return True
+        fname = Path(str(row.get("filename") or "")).name
+        if fname:
+            self.db.delete_user_blob(f"generated/{fname}")
+            if fname.endswith(".md"):
+                self.db.delete_user_blob(f"generated/{Path(fname).stem}.ics")
+        deleted = self.db.delete_rows("generated_actions", filters={"id": int(record_id)})
+        return deleted > 0

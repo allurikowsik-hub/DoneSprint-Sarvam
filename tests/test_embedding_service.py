@@ -106,34 +106,45 @@ def test_reindex_deduplication_and_semantic_search(tmp_path: Path):
 
     # Seed historical records across all 3 types
     now = utc_now_iso()
-    db.execute(
-        """
-        INSERT INTO task_analyses (
-            raw_task, extra_context, task_summary, complexity, detected_blocker,
-            blocker_explanation, confidence_level, confidence_label,
-            recommended_intervention, missing_information_json, action_steps_json,
-            first_action, estimated_time, success_criteria, suggested_action_tool, created_at
-        ) VALUES (?, '', ?, 'medium', ?, ?, 0.85, 'high', ?, '[]', '[]', ?, '20m', 'Done', 'none', ?)
-        """,
-        (
-            "Prepare Python interview decorators",
-            "Interview prep",
-            "Overwhelming task",
-            "Too broad",
-            "Pick 1 topic",
-            "Write 1 decorator example",
-            now,
-        ),
+    db.insert_row(
+        "task_analyses",
+        {
+            "raw_task": "Prepare Python interview decorators",
+            "extra_context": "",
+            "task_summary": "Interview prep",
+            "complexity": "medium",
+            "detected_blocker": "Overwhelming task",
+            "blocker_explanation": "Too broad",
+            "confidence_level": 0.85,
+            "confidence_label": "high",
+            "recommended_intervention": "Pick 1 topic",
+            "missing_information_json": "[]",
+            "action_steps_json": "[]",
+            "first_action": "Write 1 decorator example",
+            "estimated_time": "20m",
+            "success_criteria": "Done",
+            "suggested_action_tool": "none",
+            "created_at": now,
+        },
     )
-    db.execute(
-        """
-        INSERT INTO sprints (
-            task_name, sprint_objective, distraction_rule, success_criteria,
-            detected_blocker, planned_duration_sec, actual_duration_sec, start_time,
-            completed_steps, total_steps, outcome, reflection, status, source
-        ) VALUES (?, 'Write SQL joins', 'No phone', '3 queries', 'Lack of clarity', 900, 600, ?, 3, 3, 'completed', 'Worked great', 'completed', 'ai')
-        """,
-        ("Database SQL assignment", now),
+    db.insert_row(
+        "sprints",
+        {
+            "task_name": "Database SQL assignment",
+            "sprint_objective": "Write SQL joins",
+            "distraction_rule": "No phone",
+            "success_criteria": "3 queries",
+            "detected_blocker": "Lack of clarity",
+            "planned_duration_sec": 900,
+            "actual_duration_sec": 600,
+            "start_time": now,
+            "completed_steps": 3,
+            "total_steps": 3,
+            "outcome": "completed",
+            "reflection": "Worked great",
+            "status": "completed",
+            "source": "ai",
+        },
     )
 
     first_run = svc.reindex_all_history()

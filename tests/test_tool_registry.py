@@ -7,7 +7,7 @@ import pytest
 from services.tool_registry import ToolRegistryError, get_tool_registry
 
 
-def test_default_registry_contains_all_seven_tools():
+def test_default_registry_contains_all_ten_tools():
     reg = get_tool_registry()
     names = {t.name for t in reg.list_tools()}
     assert names == {
@@ -18,10 +18,16 @@ def test_default_registry_contains_all_seven_tools():
         "create_document",
         "build_interview_package",
         "create_schedule_plan",
+        "audit_project_workspace",
+        "organize_workspace_files",
+        "execute_checklist",
     }
     for t in reg.list_tools():
         assert t.side_effect is True
         assert t.requires_approval is True
+        assert t.preview_fn is not None
+        assert t.execute_fn is not None
+        assert t.verifier is not None
 
 
 def test_registry_rejects_unknown_or_unsafe_tools():
@@ -59,8 +65,16 @@ def test_registry_validates_pydantic_args():
     )
     assert sched_clean["export_ics"] is True
 
+    audit_clean = reg.validate_args(
+        "audit_project_workspace",
+        {"workspace_dir": "/tmp/sample_proj"},
+    )
+    assert audit_clean["max_files"] == 120
+
     with pytest.raises(ToolRegistryError):
         reg.validate_args("generate_interview_questions", {"role_or_topic": "x", "question_count": 999})
+    with pytest.raises(ToolRegistryError):
+        reg.validate_args("organize_workspace_files", {"workspace_dir": ""})
 
 
 def test_describe_for_llm_includes_tools_and_schemas():
@@ -73,6 +87,9 @@ def test_describe_for_llm_includes_tools_and_schemas():
         "create_document",
         "build_interview_package",
         "create_schedule_plan",
+        "audit_project_workspace",
+        "organize_workspace_files",
+        "execute_checklist",
     ):
         assert name in text
     assert "requires user approval: True" in text

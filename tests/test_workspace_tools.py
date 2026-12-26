@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from database.db import Database
@@ -71,15 +73,18 @@ def test_ics_export_and_schedule_plan_verification(tmp_path):
     assert not (gen_dir / "interview_schedule.ics").exists()
 
     saved = engine.approve_and_save(proposal, user_approved=True)
-    assert (gen_dir / "interview_schedule.md").is_file()
-    assert (gen_dir / "interview_schedule.ics").is_file()
+    assert saved.saved_path is not None
+    saved_md = Path(saved.saved_path)
+    saved_ics = saved_md.with_suffix(".ics")
+    assert saved_md.is_file()
+    assert saved_ics.is_file()
     assert len(saved.companion_files) == 1
 
     # ToolRegistry verifier checks BOTH Markdown and companion .ics file!
     reg = get_tool_registry()
     ver = reg.verify_output(
         "create_schedule_plan",
-        gen_dir / "interview_schedule.md",
+        saved_md,
         saved.content_markdown,
         saved.input_payload,
     )
@@ -87,10 +92,10 @@ def test_ics_export_and_schedule_plan_verification(tmp_path):
     assert any(c.name == "ics_calendar_verified" and c.passed for c in ver.checks)
 
     # Deleting .ics breaks verification honestly
-    (gen_dir / "interview_schedule.ics").unlink()
+    saved_ics.unlink()
     ver_missing = reg.verify_output(
         "create_schedule_plan",
-        gen_dir / "interview_schedule.md",
+        saved_md,
         saved.content_markdown,
         saved.input_payload,
     )

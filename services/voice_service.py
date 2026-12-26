@@ -27,6 +27,7 @@ from typing import Any, Optional
 from pydantic import BaseModel, Field
 
 from database.db import BASE_DIR, Database, get_db, utc_now_iso
+from services.auth_service import safe_user_dir_segment
 from services.sarvam_client import (
     SarvamClientService,
     SarvamConfigError,
@@ -450,8 +451,14 @@ class VoiceService:
             return self._explicit_model.strip()
         return self.ai.resolve_model_id("SARVAM_TTS_MODEL", DEFAULT_TTS_MODEL, setting_key="sarvam_tts_model")
 
+    def _user_cache_dir(self) -> Path:
+        uid = self.db.user_id
+        if not uid:
+            raise PermissionError("Authentication required to access TTS audio cache.")
+        return self._cache_dir / safe_user_dir_segment(uid)
+
     def _cache_path(self, cache_key: str, codec: str) -> Path:
-        return self._cache_dir / f"{cache_key}.{codec}"
+        return self._user_cache_dir() / f"{cache_key}.{codec}"
 
     def synthesize(
         self,
@@ -561,7 +568,7 @@ class VoiceService:
 
             if use_cache:
                 try:
-                    self._cache_dir.mkdir(parents=True, exist_ok=True)
+                    cache_file.parent.mkdir(parents=True, exist_ok=True)
                     cache_file.write_bytes(audio_bytes)
                 except OSError:
                     pass
@@ -673,33 +680,31 @@ class VoiceService:
         status: str,
         error_message: Optional[str],
     ) -> int:
-        return self.db.execute(
-            """
-            INSERT INTO voice_interactions (
-                direction, model, mode, language_code, language_probability,
-                transcript, audio_filename, audio_duration_sec, file_size_bytes,
-                request_id, latency_ms, status, error_message, created_at
-            )
-            VALUES ('tts', ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                model,
-                mode,
-                language_code,
-                transcript,
-                audio_filename,
-                audio_duration_sec,
-                int(file_size_bytes),
-                request_id,
-                int(latency_ms),
-                status,
-                (error_message or "")[:500] if error_message else None,
-                utc_now_iso(),
-            ),
+        return self.db.insert_row(
+            "voice_interactions",
+            {
+                "direction": "tts",
+                "model": model,
+                "mode": mode,
+                "language_code": language_code,
+                "language_probability": None,
+                "transcript": transcript,
+                "audio_filename": audio_filename,
+                "audio_duration_sec": audio_duration_sec,
+                "file_size_bytes": int(file_size_bytes),
+                "request_id": request_id,
+                "latency_ms": int(latency_ms),
+                "status": status,
+                "error_message": (error_message or "")[:500] if error_message else None,
+                "created_at": utc_now_iso(),
+            },
         )
 
     def list_recent_syntheses(self, limit: int = 10) -> list[dict[str, Any]]:
-        return self.db.fetch_all(
-            "SELECT * FROM voice_interactions WHERE direction = 'tts' ORDER BY created_at DESC LIMIT ?",
-            (int(limit),),
+        return self.db.select_rows(
+            "voice_interactions",
+            filters={"direction": "tts"},
+            order_by="created_at",
+            desc=True,
+            limit=int(limit),
         )

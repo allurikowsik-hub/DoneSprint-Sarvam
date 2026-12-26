@@ -66,42 +66,37 @@ class TaskAnalyzerService:
 
         analysis_id: Optional[int] = None
         if save_to_db:
-            analysis_id = self.db.execute(
-                """
-                INSERT INTO task_analyses (
-                    raw_task, extra_context, task_summary, complexity,
-                    detected_blocker, blocker_explanation, confidence_level,
-                    confidence_label, recommended_intervention, missing_information_json,
-                    action_steps_json, first_action, estimated_time, success_criteria,
-                    suggested_action_tool, created_at
+            analysis_id = int(
+                self.db.insert_row(
+                    "task_analyses",
+                    {
+                        "raw_task": task,
+                        "extra_context": (extra_context or "").strip(),
+                        "task_summary": result.task_summary,
+                        "complexity": result.complexity,
+                        "detected_blocker": result.detected_blocker,
+                        "blocker_explanation": result.blocker_explanation,
+                        "confidence_level": result.confidence_level,
+                        "confidence_label": result.confidence_label,
+                        "recommended_intervention": result.recommended_intervention,
+                        "missing_information_json": json.dumps(result.missing_information),
+                        "action_steps_json": json.dumps(result.action_steps),
+                        "first_action": result.first_action,
+                        "estimated_time": result.estimated_time,
+                        "success_criteria": result.success_criteria,
+                        "suggested_action_tool": result.suggested_action_tool,
+                        "created_at": utc_now_iso(),
+                    },
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    task,
-                    (extra_context or "").strip(),
-                    result.task_summary,
-                    result.complexity,
-                    result.detected_blocker,
-                    result.blocker_explanation,
-                    result.confidence_level,
-                    result.confidence_label,
-                    result.recommended_intervention,
-                    json.dumps(result.missing_information),
-                    json.dumps(result.action_steps),
-                    result.first_action,
-                    result.estimated_time,
-                    result.success_criteria,
-                    result.suggested_action_tool,
-                    utc_now_iso(),
-                ),
             )
         return result, analysis_id
 
     def get_recent_analyses(self, limit: int = 10) -> list[dict[str, Any]]:
-        rows = self.db.fetch_all(
-            "SELECT * FROM task_analyses ORDER BY created_at DESC LIMIT ?",
-            (int(limit),),
+        rows = self.db.select_rows(
+            "task_analyses",
+            order_by="created_at",
+            desc=True,
+            limit=int(limit),
         )
         for row in rows:
             row["missing_information"] = json.loads(row.get("missing_information_json") or "[]")

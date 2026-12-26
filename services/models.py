@@ -37,6 +37,9 @@ ActionToolName = Literal[
     "create_document",
     "build_interview_package",
     "create_schedule_plan",
+    "audit_project_workspace",
+    "organize_workspace_files",
+    "execute_checklist",
     "none",
 ]
 
@@ -134,6 +137,9 @@ class TaskAnalysisResult(BaseModel):
             "create_document",
             "build_interview_package",
             "create_schedule_plan",
+            "audit_project_workspace",
+            "organize_workspace_files",
+            "execute_checklist",
             "none",
         }
         return s if s in allowed else "none"
@@ -267,6 +273,28 @@ class SchedulePlanInput(BaseModel):
     export_ics: bool = Field(default=True, description="Also write a downloadable RFC-5545 .ics calendar file")
 
 
+class ProjectAuditInput(BaseModel):
+    workspace_dir: str = Field(..., min_length=1, max_length=400, description="Explicit project folder path authorized for audit")
+    project_goal: str = Field(default="", max_length=400, description="Goal or readiness target (e.g. hackathon submission)")
+    max_files: int = Field(default=120, ge=10, le=500)
+
+
+class FileOrganizerInput(BaseModel):
+    workspace_dir: str = Field(..., min_length=1, max_length=400, description="Explicit workspace directory authorized for file organization")
+    allowed_root: Optional[str] = Field(default=None, max_length=400, description="Optional parent root boundary")
+
+
+class ChecklistExecutorInput(BaseModel):
+    task_title: str = Field(..., min_length=2, max_length=200)
+    items: list[str] = Field(default_factory=list, max_length=15)
+    contract_id: Optional[str] = Field(default=None, max_length=60)
+    operation: Literal["create_or_sync", "update_item", "progress_report"] = "create_or_sync"
+    item_id: Optional[str] = Field(default=None, max_length=60)
+    item_status: Optional[Literal["pending", "in_progress", "completed", "blocked"]] = None
+    evidence: str = Field(default="", max_length=600)
+    user_confirmed: bool = Field(default=False, description="Must be True to record user-confirmed completion")
+
+
 class ActionProposalLLMOutput(BaseModel):
     title: str = Field(..., min_length=3, max_length=200)
     explanation: str = Field(..., min_length=5, max_length=600)
@@ -284,6 +312,9 @@ class ActionProposal(BaseModel):
         "create_document",
         "build_interview_package",
         "create_schedule_plan",
+        "audit_project_workspace",
+        "organize_workspace_files",
+        "execute_checklist",
     ]
     title: str
     explanation: str

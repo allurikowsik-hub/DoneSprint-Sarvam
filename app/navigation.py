@@ -5,7 +5,8 @@ from __future__ import annotations
 import html
 import streamlit as st
 
-from app.state import NAV_PAGES, apply_pending_navigation, navigate_to
+from app.state import NAV_PAGES, apply_pending_navigation, navigate_to, sign_out_session
+from services.auth_service import SupabaseAuthService
 from services.focus_sprint import compute_remaining_seconds, format_mm_ss
 from services.sarvam_client import get_sarvam_client
 
@@ -102,5 +103,26 @@ def render_sidebar() -> str:
             """,
             unsafe_allow_html=True,
         )
+
+        auth_raw = st.session_state.get("auth_session") or {}
+        user_email = html.escape(str(auth_raw.get("email") or auth_raw.get("user_id") or "Signed in"))
+        provider_label = "Local Dev" if auth_raw.get("provider") == "local_dev" else "Supabase Cloud"
+        st.markdown(
+            f"""
+            <div class="ds-sidebar-footer" style="margin-top:8px;">
+                <div class="ds-status-text" style="font-size:0.78rem;overflow:hidden;text-overflow:ellipsis;">
+                    {user_email}
+                </div>
+                <div class="ds-status-sub">{provider_label} · Private workspace</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        if st.button("Sign Out", key="sb_sign_out_btn", use_container_width=True):
+            token = str(auth_raw.get("access_token") or "")
+            if token and auth_raw.get("provider") == "supabase":
+                SupabaseAuthService().sign_out(token)
+            sign_out_session()
+            st.rerun()
 
     return selected

@@ -283,6 +283,9 @@ class DecisionService:
                     "create_action_guide": "Refinement guide, outline, checklist, or rewrite draft for resumes, assignments, reports, or essays",
                     "create_document": "Structured downloadable notes, meeting summary, checklist, or action plan",
                     "create_schedule_plan": "Time-blocked schedule with downloadable .ics calendar file",
+                    "audit_project_workspace": "Audit an explicit project folder for missing files and README completeness",
+                    "organize_workspace_files": "Preview and safely organize files inside an authorized folder",
+                    "execute_checklist": "Track task checklist items with progress calculation and user confirmation",
                     "none": "No generator tool directly fits; focus sprint guidance is better",
                 },
             },
@@ -541,32 +544,30 @@ class DecisionService:
         status: str,
         error_message: Optional[str] = None,
     ) -> int:
-        return self.db.execute(
-            """
-            INSERT INTO ai_decision_logs (
-                model, decision_type, input_summary, answers_json,
-                top_probability, needs_human_review, input_tokens,
-                latency_ms, status, error_message, created_at
+        return int(
+            self.db.insert_row(
+                "ai_decision_logs",
+                {
+                    "model": model,
+                    "decision_type": decision_type,
+                    "input_summary": input_summary[:250],
+                    "answers_json": json.dumps(answers, ensure_ascii=False),
+                    "top_probability": top_probability,
+                    "needs_human_review": 1 if needs_human_review else 0,
+                    "input_tokens": int(input_tokens),
+                    "latency_ms": int(latency_ms),
+                    "status": status,
+                    "error_message": (error_message or "")[:500] if error_message else None,
+                    "created_at": utc_now_iso(),
+                },
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                model,
-                decision_type,
-                input_summary[:250],
-                json.dumps(answers, ensure_ascii=False),
-                top_probability,
-                1 if needs_human_review else 0,
-                int(input_tokens),
-                int(latency_ms),
-                status,
-                (error_message or "")[:500] if error_message else None,
-                utc_now_iso(),
-            ),
+            or 0
         )
 
     def list_recent_decisions(self, limit: int = 12) -> list[dict[str, Any]]:
-        return self.db.fetch_all(
-            "SELECT * FROM ai_decision_logs ORDER BY created_at DESC LIMIT ?",
-            (int(limit),),
+        return self.db.select_rows(
+            "ai_decision_logs",
+            order_by="created_at",
+            desc=True,
+            limit=int(limit),
         )

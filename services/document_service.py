@@ -27,6 +27,7 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field
 
 from database.db import BASE_DIR, Database, get_db, utc_now_iso
+from services.auth_service import safe_user_dir_segment
 from services.sarvam_client import (
     SarvamClientService,
     SarvamConfigError,
@@ -369,11 +370,23 @@ class DocumentService:
             return DEFAULT_VISION_MODEL
         return raw
 
+    def _user_uploads_dir(self) -> Path:
+        uid = self.db.user_id
+        if not uid:
+            raise PermissionError("Authentication required to store or access uploaded documents.")
+        user_dir = (self._uploads_dir / safe_user_dir_segment(uid)).resolve()
+        user_dir.mkdir(parents=True, exist_ok=True)
+        return user_dir
+
     def _store_upload_file(self, file_bytes: bytes, safe_name: str, file_hash: str) -> Path:
-        self._uploads_dir.mkdir(parents=True, exist_ok=True)
-        dest = self._uploads_dir / f"{file_hash[:16]}_{safe_name}"
+        user_dir = self._user_uploads_dir()
+        blob_name = f"{file_hash[:16]}_{safe_name}"
+        dest = (user_dir / blob_name).resolve()
+        if user_dir not in dest.parents:
+            raise DocumentValidationError("Invalid upload path.")
         if not dest.is_file():
             dest.write_bytes(file_bytes)
+        self.db.upload_user_blob(f"uploads/{blob_name}", file_bytes)
         return dest
 
     def _record_upload(
@@ -393,31 +406,25 @@ class DocumentService:
         error_message: Optional[str] = None,
     ) -> int:
         now = utc_now_iso()
-        return self.db.execute(
-            """
-            INSERT INTO document_uploads (
-                filename, safe_stored_path, mime_type, file_size_bytes, sha256_hash,
-                operation, language_code, content_type, model, job_id, status,
-                progress, error_message, created_at, updated_at
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
-            """,
-            (
-                filename,
-                str(stored_path),
-                mime_type,
-                int(file_size_bytes),
-                sha256_hash,
-                operation,
-                language_code,
-                content_type,
-                model,
-                job_id,
-                status,
-                (error_message or "")[:500] if error_message else None,
-                now,
-                now,
-            ),
+        return self.db.insert_row(
+            "document_uploads",
+            {
+                "filename": filename,
+                "safe_stored_path": str(stored_path),
+                "mime_type": mime_type,
+                "file_size_bytes": int(file_size_bytes),
+                "sha256_hash": sha256_hash,
+                "operation": operation,
+                "language_code": language_code,
+                "content_type": content_type,
+                "model": model,
+                "job_id": job_id,
+                "status": status,
+                "progress": None,
+                "error_message": (error_message or "")[:500] if error_message else None,
+                "created_at": now,
+                "updated_at": now,
+            },
         )
 
     def _update_upload_status(
@@ -428,20 +435,14 @@ class DocumentService:
         progress: Optional[float] = None,
         error_message: Optional[str] = None,
     ) -> None:
-        self.db.execute(
-            """
-            UPDATE document_uploads
-            SET status = ?, progress = COALESCE(?, progress), error_message = ?, updated_at = ?
-            WHERE id = ?
-            """,
-            (
-                status,
-                progress,
-                (error_message or "")[:500] if error_message else None,
-                utc_now_iso(),
-                int(upload_id),
-            ),
-        )
+        patch: dict[str, Any] = {
+            "status": status,
+            "error_message": (error_message or "")[:500] if error_message else None,
+            "updated_at": utc_now_iso(),
+        }
+        if progress is not None:
+            patch["progress"] = progress
+        self.db.update_rows("document_uploads", patch, filters={"id": int(upload_id)})
 
     def submit_parse_job(
         self,
@@ -617,7 +618,12 @@ class DocumentService:
 
     def check_job_status(self, job_id: str) -> DocumentJobStatus:
         """Single status poll for an existing Document AI job."""
-        row = self.db.fetch_one("SELECT * FROM document_uploads WHERE job_id = ? ORDER BY id DESC LIMIT 1", (job_id,))
+        row = self.db.select_one(
+            "document_uploads",
+            filters={"job_id": job_id},
+            order_by="id",
+            desc=True,
+        )
         if not row:
             raise DocumentValidationError(f"Unknown Document AI job_id: {job_id}")
         try:
@@ -688,7 +694,12 @@ class DocumentService:
         download_zip_fallback: bool = True,
     ) -> DocumentExtractionResult:
         """Fetch Parse or Extract output for a completed/partial job and persist it."""
-        row = self.db.fetch_one("SELECT * FROM document_uploads WHERE job_id = ? ORDER BY id DESC LIMIT 1", (job_id,))
+        row = self.db.select_one(
+            "document_uploads",
+            filters={"job_id": job_id},
+            order_by="id",
+            desc=True,
+        )
         if not row:
             raise DocumentValidationError(f"Unknown Document AI job_id: {job_id}")
 
@@ -761,29 +772,24 @@ class DocumentService:
 
             latency_ms = int((time.perf_counter() - t0) * 1000)
             source_ref = f"doc:{row['filename']} (job:{job_id})"
-            extraction_id = self.db.execute(
-                """
-                INSERT INTO document_extractions (
-                    upload_id, job_id, extraction_type, output_format,
-                    extracted_text, structured_json, page_count, status,
-                    latency_ms, source_reference, confirmed_by_user,
-                    linked_analysis_id, linked_plan_id, created_at
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, ?)
-                """,
-                (
-                    int(row["id"]),
-                    job_id,
-                    operation,
-                    out_fmt,
-                    extracted_text,
-                    json.dumps(structured_data, ensure_ascii=False),
-                    int(page_count),
-                    status,
-                    latency_ms,
-                    source_ref,
-                    utc_now_iso(),
-                ),
+            extraction_id = self.db.insert_row(
+                "document_extractions",
+                {
+                    "upload_id": int(row["id"]),
+                    "job_id": job_id,
+                    "extraction_type": operation,
+                    "output_format": out_fmt,
+                    "extracted_text": extracted_text,
+                    "structured_json": json.dumps(structured_data, ensure_ascii=False),
+                    "page_count": int(page_count),
+                    "status": status,
+                    "latency_ms": latency_ms,
+                    "source_reference": source_ref,
+                    "confirmed_by_user": 0,
+                    "linked_analysis_id": None,
+                    "linked_plan_id": None,
+                    "created_at": utc_now_iso(),
+                },
             )
             self.ai.record_usage(
                 feature=f"doc_ai_{operation}_fetch",
@@ -848,6 +854,8 @@ class DocumentService:
             "create_document",
             "build_interview_package",
             "create_schedule_plan",
+            "audit_project_workspace",
+            "execute_checklist",
             "focus_sprint",
         }
 
@@ -864,6 +872,8 @@ class DocumentService:
             "- generate_interview_questions: Practice viva, exam, or technical interview questions.\n"
             "- create_project_readme: Draft a structured project README / submission overview.\n"
             "- create_study_plan: Build a step-by-step study/revision/completion schedule.\n"
+            "- audit_project_workspace: Audit an authorized project workspace directory for missing docs/README completeness.\n"
+            "- execute_checklist: Create and track dependency-aware checklist items with evidence.\n"
             "- focus_sprint: Start a realistic 15-minute focused work session on the first slice.\n\n"
             f"Allowed likely_blocker values: {', '.join(ALLOWED_BLOCKERS)}.\n"
             "JSON keys required: title, document_type, plain_summary, deadline, "
@@ -909,31 +919,50 @@ class DocumentService:
         linked_plan_id: Optional[str] = None,
     ) -> None:
         """Record explicit user confirmation before extracted doc content becomes a task/plan."""
-        self.db.execute(
-            """
-            UPDATE document_extractions
-            SET confirmed_by_user = 1,
-                linked_analysis_id = COALESCE(?, linked_analysis_id),
-                linked_plan_id = COALESCE(?, linked_plan_id)
-            WHERE id = ?
-            """,
-            (linked_analysis_id, linked_plan_id, int(extraction_id)),
+        patch: dict[str, Any] = {"confirmed_by_user": 1}
+        if linked_analysis_id is not None:
+            patch["linked_analysis_id"] = int(linked_analysis_id)
+        if linked_plan_id is not None:
+            patch["linked_plan_id"] = linked_plan_id
+        self.db.update_rows(
+            "document_extractions",
+            patch,
+            filters={"id": int(extraction_id)},
         )
 
     def list_recent_extractions(self, limit: int = 10) -> list[dict[str, Any]]:
-        return self.db.fetch_all(
-            """
-            SELECT e.*, u.filename, u.operation, u.language_code, u.file_size_bytes
-            FROM document_extractions e
-            JOIN document_uploads u ON u.id = e.upload_id
-            ORDER BY e.created_at DESC
-            LIMIT ?
-            """,
-            (int(limit),),
+        extractions = self.db.select_rows(
+            "document_extractions",
+            order_by="created_at",
+            desc=True,
+            limit=int(limit),
         )
+        if not extractions:
+            return []
+        upload_ids = sorted({int(e["upload_id"]) for e in extractions if e.get("upload_id") is not None})
+        uploads_by_id: dict[int, dict[str, Any]] = {}
+        if upload_ids:
+            for u in self.db.select_rows(
+                "document_uploads",
+                in_filters={"id": upload_ids},
+                columns="id,filename,operation,language_code,file_size_bytes",
+            ):
+                uploads_by_id[int(u["id"])] = u
+        merged: list[dict[str, Any]] = []
+        for e in extractions:
+            row = dict(e)
+            up = uploads_by_id.get(int(e["upload_id"])) if e.get("upload_id") is not None else None
+            row["filename"] = up.get("filename") if up else None
+            row["operation"] = up.get("operation") if up else None
+            row["language_code"] = up.get("language_code") if up else None
+            row["file_size_bytes"] = up.get("file_size_bytes") if up else None
+            merged.append(row)
+        return merged
 
     def list_recent_uploads(self, limit: int = 10) -> list[dict[str, Any]]:
-        return self.db.fetch_all(
-            "SELECT * FROM document_uploads ORDER BY created_at DESC LIMIT ?",
-            (int(limit),),
+        return self.db.select_rows(
+            "document_uploads",
+            order_by="created_at",
+            desc=True,
+            limit=int(limit),
         )

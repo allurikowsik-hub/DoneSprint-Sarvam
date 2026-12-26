@@ -46,62 +46,63 @@ class HistoryService:
         source: str = "ai",
     ) -> int:
         now = utc_now_iso()
-        sprint_id = self.db.execute(
-            """
-            INSERT INTO sprints (
-                analysis_id, task_name, sprint_objective, distraction_rule,
-                success_criteria, detected_blocker, planned_duration_sec,
-                actual_duration_sec, start_time, completed_steps, total_steps,
-                status, source
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, 'in_progress', ?)
-            """,
-            (
-                analysis_id,
-                task_name.strip(),
-                sprint_objective.strip(),
-                distraction_rule.strip(),
-                success_criteria.strip(),
-                detected_blocker.strip() or "Unknown or other",
-                int(planned_duration_sec),
-                now,
-                len(steps),
-                source,
-            ),
+        sprint_id = self.db.insert_row(
+            "sprints",
+            {
+                "analysis_id": analysis_id,
+                "task_name": task_name.strip(),
+                "sprint_objective": sprint_objective.strip(),
+                "distraction_rule": distraction_rule.strip(),
+                "success_criteria": success_criteria.strip(),
+                "detected_blocker": detected_blocker.strip() or "Unknown or other",
+                "planned_duration_sec": int(planned_duration_sec),
+                "actual_duration_sec": 0,
+                "start_time": now,
+                "completed_steps": 0,
+                "total_steps": len(steps),
+                "status": "in_progress",
+                "source": source,
+            },
         )
         if steps:
-            self.db.executemany(
-                """
-                INSERT INTO sprint_steps (sprint_id, step_order, step_text, is_completed)
-                VALUES (?, ?, ?, 0)
-                """,
-                [(sprint_id, idx + 1, s.strip()) for idx, s in enumerate(steps)],
+            self.db.insert_rows(
+                "sprint_steps",
+                [
+                    {
+                        "sprint_id": sprint_id,
+                        "step_order": idx + 1,
+                        "step_text": s.strip(),
+                        "is_completed": 0,
+                    }
+                    for idx, s in enumerate(steps)
+                ],
             )
         return sprint_id
 
     def update_step_status(self, sprint_id: int, step_order: int, is_completed: bool) -> None:
         now = utc_now_iso() if is_completed else None
-        self.db.execute(
-            """
-            UPDATE sprint_steps
-            SET is_completed = ?, completed_at = ?
-            WHERE sprint_id = ? AND step_order = ?
-            """,
-            (1 if is_completed else 0, now, int(sprint_id), int(step_order)),
+        self.db.update_rows(
+            "sprint_steps",
+            {
+                "is_completed": 1 if is_completed else 0,
+                "completed_at": now,
+            },
+            filters={"sprint_id": int(sprint_id), "step_order": int(step_order)},
         )
-        counts = self.db.fetch_one(
-            """
-            SELECT
-                COUNT(*) AS total_steps,
-                COALESCE(SUM(CASE WHEN is_completed = 1 THEN 1 ELSE 0 END), 0) AS completed_steps
-            FROM sprint_steps
-            WHERE sprint_id = ?
-            """,
-            (int(sprint_id),),
-        ) or {"total_steps": 0, "completed_steps": 0}
-        self.db.execute(
-            "UPDATE sprints SET completed_steps = ?, total_steps = ? WHERE id = ?",
-            (int(counts["completed_steps"]), int(counts["total_steps"]), int(sprint_id)),
+        step_rows = self.db.select_rows(
+            "sprint_steps",
+            filters={"sprint_id": int(sprint_id)},
+            columns="is_completed",
+        )
+        total_steps = len(step_rows)
+        completed_steps = sum(1 for s in step_rows if int(s.get("is_completed") or 0) == 1)
+        self.db.update_rows(
+            "sprints",
+            {
+                "completed_steps": completed_steps,
+                "total_steps": total_steps,
+            },
+            filters={"id": int(sprint_id)},
         )
 
     def add_coach_message(
@@ -111,12 +112,15 @@ class HistoryService:
         content: str,
         time_remaining_sec: Optional[int] = None,
     ) -> int:
-        return self.db.execute(
-            """
-            INSERT INTO coach_messages (sprint_id, role, content, time_remaining_sec, created_at)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            (int(sprint_id), role, content, time_remaining_sec, utc_now_iso()),
+        return self.db.insert_row(
+            "coach_messages",
+            {
+                "sprint_id": int(sprint_id),
+                "role": role,
+                "content": content,
+                "time_remaining_sec": time_remaining_sec,
+                "created_at": utc_now_iso(),
+            },
         )
 
     def finalize_sprint(
@@ -131,54 +135,31 @@ class HistoryService:
     ) -> None:
         status = outcome_to_status(outcome)
         end_time = utc_now_iso()
+        patch: dict[str, Any] = {
+            "end_time": end_time,
+            "actual_duration_sec": max(0, int(actual_duration_sec)),
+            "outcome": outcome.strip(),
+            "reflection": reflection.strip(),
+            "status": status,
+        }
         if completed_steps is not None and total_steps is not None:
-            self.db.execute(
-                """
-                UPDATE sprints
-                SET end_time = ?, actual_duration_sec = ?, outcome = ?,
-                    reflection = ?, status = ?, completed_steps = ?, total_steps = ?
-                WHERE id = ?
-                """,
-                (
-                    end_time,
-                    max(0, int(actual_duration_sec)),
-                    outcome.strip(),
-                    reflection.strip(),
-                    status,
-                    int(completed_steps),
-                    int(total_steps),
-                    int(sprint_id),
-                ),
-            )
-        else:
-            self.db.execute(
-                """
-                UPDATE sprints
-                SET end_time = ?, actual_duration_sec = ?, outcome = ?,
-                    reflection = ?, status = ?
-                WHERE id = ?
-                """,
-                (
-                    end_time,
-                    max(0, int(actual_duration_sec)),
-                    outcome.strip(),
-                    reflection.strip(),
-                    status,
-                    int(sprint_id),
-                ),
-            )
+            patch["completed_steps"] = int(completed_steps)
+            patch["total_steps"] = int(total_steps)
+        self.db.update_rows("sprints", patch, filters={"id": int(sprint_id)})
 
     def get_sprint_detail(self, sprint_id: int) -> Optional[dict[str, Any]]:
-        sprint = self.db.fetch_one("SELECT * FROM sprints WHERE id = ?", (int(sprint_id),))
+        sprint = self.db.select_one("sprints", filters={"id": int(sprint_id)})
         if not sprint:
             return None
-        sprint["steps"] = self.db.fetch_all(
-            "SELECT * FROM sprint_steps WHERE sprint_id = ? ORDER BY step_order ASC",
-            (int(sprint_id),),
+        sprint["steps"] = self.db.select_rows(
+            "sprint_steps",
+            filters={"sprint_id": int(sprint_id)},
+            order_by="step_order",
         )
-        sprint["messages"] = self.db.fetch_all(
-            "SELECT * FROM coach_messages WHERE sprint_id = ? ORDER BY id ASC",
-            (int(sprint_id),),
+        sprint["messages"] = self.db.select_rows(
+            "coach_messages",
+            filters={"sprint_id": int(sprint_id)},
+            order_by="id",
         )
         return sprint
 
@@ -189,31 +170,29 @@ class HistoryService:
         blocker_filter: Optional[str] = None,
         limit: int = 200,
     ) -> list[dict[str, Any]]:
-        clauses = ["1=1"]
-        params: list[Any] = []
+        filters: dict[str, Any] = {}
         if status_filter and status_filter != "All":
-            clauses.append("status = ?")
-            params.append(status_filter.lower())
+            filters["status"] = status_filter.lower()
         if blocker_filter and blocker_filter != "All":
-            clauses.append("detected_blocker = ?")
-            params.append(blocker_filter)
-        params.append(int(limit))
-        query = (
-            f"SELECT * FROM sprints WHERE {' AND '.join(clauses)} "
-            "ORDER BY start_time DESC LIMIT ?"
+            filters["detected_blocker"] = blocker_filter
+        return self.db.select_rows(
+            "sprints",
+            filters=filters or None,
+            order_by="start_time",
+            desc=True,
+            limit=int(limit),
         )
-        return self.db.fetch_all(query, params)
 
     def delete_sprint(self, sprint_id: int) -> bool:
-        existing = self.db.fetch_one("SELECT id FROM sprints WHERE id = ?", (int(sprint_id),))
+        existing = self.db.select_one("sprints", filters={"id": int(sprint_id)}, columns="id")
         if not existing:
             return False
-        self.db.execute("DELETE FROM sprints WHERE id = ?", (int(sprint_id),))
+        self.db.delete_rows("sprints", filters={"id": int(sprint_id)})
         return True
 
     def get_statistics(self) -> dict[str, Any]:
         """Compute accurate, non-fabricated statistics strictly from finalized/saved sprints."""
-        rows = self.db.fetch_all("SELECT * FROM sprints ORDER BY start_time ASC")
+        rows = self.db.select_rows("sprints", order_by="start_time")
         # Include finalized sprints for completion rate; count all saved records carefully
         finalized = [r for r in rows if r["status"] in ("completed", "partial", "interrupted")]
         total_sprints = len(finalized)
@@ -275,32 +254,21 @@ class HistoryService:
     # ─────────────────────────────────────────────────────────────────────
 
     def save_agent_plan(self, plan: Any) -> str:
-        """Upsert an AgentPlan header and all of its step records in SQLite."""
-        import json
-
+        """Upsert an AgentPlan header and all of its step records."""
         now = utc_now_iso()
-        self.db.execute(
-            """
-            INSERT INTO agent_plans (
-                plan_id, goal, summary, execution_order_json, status, created_at, updated_at
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(plan_id) DO UPDATE SET
-                goal = excluded.goal,
-                summary = excluded.summary,
-                execution_order_json = excluded.execution_order_json,
-                status = excluded.status,
-                updated_at = excluded.updated_at
-            """,
-            (
-                plan.plan_id,
-                plan.goal,
-                plan.summary,
-                json.dumps(list(plan.execution_order)),
-                plan.status,
-                plan.created_at,
-                now,
-            ),
+        self.db.upsert_row(
+            "agent_plans",
+            {
+                "plan_id": plan.plan_id,
+                "goal": plan.goal,
+                "summary": plan.summary,
+                "execution_order_json": json.dumps(list(plan.execution_order)),
+                "status": plan.status,
+                "created_at": plan.created_at,
+                "updated_at": now,
+            },
+            conflict_cols=["plan_id"],
+            pk_col="plan_id",
         )
 
         for idx, step in enumerate(plan.steps):
@@ -309,55 +277,30 @@ class HistoryService:
                 if step.verification is not None
                 else None
             )
-            self.db.execute(
-                """
-                INSERT INTO agent_plan_steps (
-                    plan_id, step_id, step_order, title, tool_name, rationale,
-                    arguments_json, depends_on_json, requires_approval, status,
-                    filename, saved_path, output_title, output_summary, record_id,
-                    verification_json, error, started_at, finished_at
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(plan_id, step_id) DO UPDATE SET
-                    step_order = excluded.step_order,
-                    title = excluded.title,
-                    tool_name = excluded.tool_name,
-                    rationale = excluded.rationale,
-                    arguments_json = excluded.arguments_json,
-                    depends_on_json = excluded.depends_on_json,
-                    requires_approval = excluded.requires_approval,
-                    status = excluded.status,
-                    filename = excluded.filename,
-                    saved_path = excluded.saved_path,
-                    output_title = excluded.output_title,
-                    output_summary = excluded.output_summary,
-                    record_id = excluded.record_id,
-                    verification_json = excluded.verification_json,
-                    error = excluded.error,
-                    started_at = excluded.started_at,
-                    finished_at = excluded.finished_at
-                """,
-                (
-                    plan.plan_id,
-                    step.step_id,
-                    idx + 1,
-                    step.title,
-                    step.tool_name,
-                    step.rationale,
-                    json.dumps(step.arguments),
-                    json.dumps(list(step.depends_on)),
-                    1 if step.requires_approval else 0,
-                    step.status,
-                    step.filename,
-                    step.saved_path,
-                    step.output_title,
-                    step.output_summary,
-                    step.record_id,
-                    verification_json,
-                    step.error,
-                    step.started_at,
-                    step.finished_at,
-                ),
+            self.db.upsert_row(
+                "agent_plan_steps",
+                {
+                    "plan_id": plan.plan_id,
+                    "step_id": step.step_id,
+                    "step_order": idx + 1,
+                    "title": step.title,
+                    "tool_name": step.tool_name,
+                    "rationale": step.rationale,
+                    "arguments_json": json.dumps(step.arguments),
+                    "depends_on_json": json.dumps(list(step.depends_on)),
+                    "requires_approval": 1 if step.requires_approval else 0,
+                    "status": step.status,
+                    "filename": step.filename,
+                    "saved_path": step.saved_path,
+                    "output_title": step.output_title,
+                    "output_summary": step.output_summary,
+                    "record_id": step.record_id,
+                    "verification_json": verification_json,
+                    "error": step.error,
+                    "started_at": step.started_at,
+                    "finished_at": step.finished_at,
+                },
+                conflict_cols=["plan_id", "step_id"],
             )
         return str(plan.plan_id)
 
@@ -369,47 +312,57 @@ class HistoryService:
         reason: str = "",
     ) -> int:
         """Persist an explicit user approval or rejection decision."""
-        return self.db.execute(
-            """
-            INSERT INTO agent_approvals (plan_id, step_id, decision, reason, decided_at)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            (plan_id, step_id, decision, reason.strip()[:400], utc_now_iso()),
+        return self.db.insert_row(
+            "agent_approvals",
+            {
+                "plan_id": plan_id,
+                "step_id": step_id,
+                "decision": decision,
+                "reason": reason.strip()[:400],
+                "decided_at": utc_now_iso(),
+            },
         )
 
     def list_agent_plans(self, limit: int = 25) -> list[dict[str, Any]]:
-        import json
-
-        rows = self.db.fetch_all(
-            "SELECT * FROM agent_plans ORDER BY created_at DESC LIMIT ?",
-            (int(limit),),
+        rows = self.db.select_rows(
+            "agent_plans",
+            order_by="created_at",
+            desc=True,
+            limit=int(limit),
         )
+        if not rows:
+            return rows
+        plan_ids = [r["plan_id"] for r in rows]
+        step_rows = self.db.select_rows(
+            "agent_plan_steps",
+            in_filters={"plan_id": plan_ids},
+            columns="plan_id,status",
+        )
+        counts_by_plan: dict[str, dict[str, int]] = defaultdict(
+            lambda: {"total_steps": 0, "verified_steps": 0, "failed_steps": 0}
+        )
+        for s in step_rows:
+            c = counts_by_plan[s["plan_id"]]
+            c["total_steps"] += 1
+            if s.get("status") == "verified":
+                c["verified_steps"] += 1
+            elif s.get("status") == "failed":
+                c["failed_steps"] += 1
+
         for row in rows:
             row["execution_order"] = json.loads(row.get("execution_order_json") or "[]")
-            counts = self.db.fetch_one(
-                """
-                SELECT
-                    COUNT(*) AS total_steps,
-                    COALESCE(SUM(CASE WHEN status = 'verified' THEN 1 ELSE 0 END), 0) AS verified_steps,
-                    COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0) AS failed_steps
-                FROM agent_plan_steps
-                WHERE plan_id = ?
-                """,
-                (row["plan_id"],),
-            ) or {"total_steps": 0, "verified_steps": 0, "failed_steps": 0}
-            row.update(counts)
+            row.update(counts_by_plan.get(row["plan_id"], {"total_steps": 0, "verified_steps": 0, "failed_steps": 0}))
         return rows
 
     def get_agent_plan_detail(self, plan_id: str) -> Optional[dict[str, Any]]:
-        import json
-
-        plan = self.db.fetch_one("SELECT * FROM agent_plans WHERE plan_id = ?", (plan_id,))
+        plan = self.db.select_one("agent_plans", filters={"plan_id": plan_id})
         if not plan:
             return None
         plan["execution_order"] = json.loads(plan.get("execution_order_json") or "[]")
-        steps = self.db.fetch_all(
-            "SELECT * FROM agent_plan_steps WHERE plan_id = ? ORDER BY step_order ASC",
-            (plan_id,),
+        steps = self.db.select_rows(
+            "agent_plan_steps",
+            filters={"plan_id": plan_id},
+            order_by="step_order",
         )
         for s in steps:
             s["arguments"] = json.loads(s.get("arguments_json") or "{}")
@@ -417,12 +370,12 @@ class HistoryService:
             s["requires_approval"] = bool(s.get("requires_approval"))
             s["verification"] = json.loads(s["verification_json"]) if s.get("verification_json") else None
         plan["steps"] = steps
-        plan["approvals"] = self.db.fetch_all(
-            "SELECT * FROM agent_approvals WHERE plan_id = ? ORDER BY id ASC",
-            (plan_id,),
+        plan["approvals"] = self.db.select_rows(
+            "agent_approvals",
+            filters={"plan_id": plan_id},
+            order_by="id",
         )
-        exec_logs = self.list_execution_logs(plan_id, limit=100)
-        plan["execution_logs"] = exec_logs
+        plan["execution_logs"] = self.list_execution_logs(plan_id, limit=100)
         return plan
 
     def log_execution_event(
@@ -437,43 +390,36 @@ class HistoryService:
         metadata: Optional[dict[str, Any]] = None,
     ) -> int:
         """Persist a structured execution event for transparency, debugging, and retries."""
-        import json
-
-        return self.db.execute(
-            """
-            INSERT INTO agent_execution_logs (
-                plan_id, step_id, event_type, status, attempt, message, metadata_json, created_at
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                plan_id,
-                step_id,
-                event_type.strip(),
-                status.strip(),
-                max(1, int(attempt)),
-                message.strip()[:800],
-                json.dumps(metadata or {}),
-                utc_now_iso(),
-            ),
+        return self.db.insert_row(
+            "agent_execution_logs",
+            {
+                "plan_id": plan_id,
+                "step_id": step_id,
+                "event_type": event_type.strip(),
+                "status": status.strip(),
+                "attempt": max(1, int(attempt)),
+                "message": message.strip()[:800],
+                "metadata_json": json.dumps(metadata or {}),
+                "created_at": utc_now_iso(),
+            },
         )
 
     def list_execution_logs(self, plan_id: str, limit: int = 60) -> list[dict[str, Any]]:
-        import json
-
-        rows = self.db.fetch_all(
-            "SELECT * FROM agent_execution_logs WHERE plan_id = ? ORDER BY id ASC LIMIT ?",
-            (plan_id, int(limit)),
+        rows = self.db.select_rows(
+            "agent_execution_logs",
+            filters={"plan_id": plan_id},
+            order_by="id",
+            limit=int(limit),
         )
         for row in rows:
             row["metadata"] = json.loads(row.get("metadata_json") or "{}")
         return rows
 
     def delete_agent_plan(self, plan_id: str) -> bool:
-        existing = self.db.fetch_one("SELECT plan_id FROM agent_plans WHERE plan_id = ?", (plan_id,))
+        existing = self.db.select_one("agent_plans", filters={"plan_id": plan_id}, columns="plan_id")
         if not existing:
             return False
-        self.db.execute("DELETE FROM agent_plans WHERE plan_id = ?", (plan_id,))
+        self.db.delete_rows("agent_plans", filters={"plan_id": plan_id})
         return True
 
     # ─────────────────────────────────────────────────────────────────────
@@ -502,15 +448,13 @@ class HistoryService:
             return len(q_tokens & self._tokenize(text))
 
         # Sprints
-        sprint_rows = self.db.fetch_all(
-            """
-            SELECT id, task_name, detected_blocker, status, outcome, reflection,
-                   completed_steps, total_steps, actual_duration_sec, start_time
-            FROM sprints
-            WHERE status IN ('completed', 'partial', 'interrupted')
-            ORDER BY start_time DESC
-            LIMIT 40
-            """
+        sprint_rows = self.db.select_rows(
+            "sprints",
+            in_filters={"status": ["completed", "partial", "interrupted"]},
+            order_by="start_time",
+            desc=True,
+            limit=40,
+            columns="id,task_name,detected_blocker,status,outcome,reflection,completed_steps,total_steps,actual_duration_sec,start_time",
         )
         matched_sprints = sorted(
             [(sc, r) for r in sprint_rows if (sc := _score(f"{r['task_name']} {r.get('reflection', '')}")) > 0],
@@ -518,14 +462,12 @@ class HistoryService:
         )[:limit]
 
         # Task analyses
-        analysis_rows = self.db.fetch_all(
-            """
-            SELECT id, raw_task, task_summary, detected_blocker, first_action,
-                   recommended_intervention, created_at
-            FROM task_analyses
-            ORDER BY created_at DESC
-            LIMIT 40
-            """
+        analysis_rows = self.db.select_rows(
+            "task_analyses",
+            order_by="created_at",
+            desc=True,
+            limit=40,
+            columns="id,raw_task,task_summary,detected_blocker,first_action,recommended_intervention,created_at",
         )
         matched_analyses = sorted(
             [(sc, r) for r in analysis_rows if (sc := _score(f"{r['raw_task']} {r['task_summary']}")) > 0],
@@ -600,7 +542,7 @@ class HistoryService:
     # ─────────────────────────────────────────────────────────────────────
 
     def save_task_contract(self, contract: Any) -> str:
-        """Upsert a TaskOutcomeContract and its checklist items in SQLite."""
+        """Upsert a TaskOutcomeContract and its checklist items."""
         from services.models import TaskOutcomeContract
 
         c: TaskOutcomeContract = (
@@ -609,69 +551,40 @@ class HistoryService:
             else TaskOutcomeContract.model_validate(contract)
         )
         now = utc_now_iso()
-        self.db.execute(
-            """
-            INSERT INTO task_contracts (
-                contract_id, task_title, original_instruction, desired_outcome,
-                blocker_category, definition_of_done, missing_information_json,
-                first_action, required_actions_json, dependencies_json,
-                selected_tools_json, approval_requirements_json, execution_status,
-                generated_artifacts_json, verification_checks_json,
-                execution_records_json, final_outcome, advisory_classification_json,
-                linked_analysis_id, linked_plan_id, linked_sprint_id,
-                source_reference, created_at, updated_at
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(contract_id) DO UPDATE SET
-                task_title = excluded.task_title,
-                original_instruction = excluded.original_instruction,
-                desired_outcome = excluded.desired_outcome,
-                blocker_category = excluded.blocker_category,
-                definition_of_done = excluded.definition_of_done,
-                missing_information_json = excluded.missing_information_json,
-                first_action = excluded.first_action,
-                required_actions_json = excluded.required_actions_json,
-                dependencies_json = excluded.dependencies_json,
-                selected_tools_json = excluded.selected_tools_json,
-                approval_requirements_json = excluded.approval_requirements_json,
-                execution_status = excluded.execution_status,
-                generated_artifacts_json = excluded.generated_artifacts_json,
-                verification_checks_json = excluded.verification_checks_json,
-                execution_records_json = excluded.execution_records_json,
-                final_outcome = excluded.final_outcome,
-                advisory_classification_json = excluded.advisory_classification_json,
-                linked_analysis_id = excluded.linked_analysis_id,
-                linked_plan_id = excluded.linked_plan_id,
-                linked_sprint_id = excluded.linked_sprint_id,
-                source_reference = excluded.source_reference,
-                updated_at = excluded.updated_at
-            """,
-            (
-                c.contract_id,
-                c.task_title,
-                c.original_instruction,
-                c.desired_outcome,
-                c.blocker_category,
-                c.definition_of_done,
-                json.dumps(c.missing_information),
-                c.first_action,
-                json.dumps(c.required_actions),
-                json.dumps(c.dependencies),
-                json.dumps(c.selected_tools),
-                json.dumps(c.approval_requirements),
-                c.execution_status,
-                json.dumps(c.generated_artifacts),
-                json.dumps(c.verification_checks),
-                json.dumps([r.model_dump() for r in c.execution_records]),
-                c.final_outcome,
-                json.dumps(c.advisory_outcome_classification) if c.advisory_outcome_classification is not None else None,
-                c.linked_analysis_id,
-                c.linked_plan_id,
-                c.linked_sprint_id,
-                c.source_reference,
-                c.created_at or now,
-                now,
-            ),
+        self.db.upsert_row(
+            "task_contracts",
+            {
+                "contract_id": c.contract_id,
+                "task_title": c.task_title,
+                "original_instruction": c.original_instruction,
+                "desired_outcome": c.desired_outcome,
+                "blocker_category": c.blocker_category,
+                "definition_of_done": c.definition_of_done,
+                "missing_information_json": json.dumps(c.missing_information),
+                "first_action": c.first_action,
+                "required_actions_json": json.dumps(c.required_actions),
+                "dependencies_json": json.dumps(c.dependencies),
+                "selected_tools_json": json.dumps(c.selected_tools),
+                "approval_requirements_json": json.dumps(c.approval_requirements),
+                "execution_status": c.execution_status,
+                "generated_artifacts_json": json.dumps(c.generated_artifacts),
+                "verification_checks_json": json.dumps(c.verification_checks),
+                "execution_records_json": json.dumps([r.model_dump() for r in c.execution_records]),
+                "final_outcome": c.final_outcome,
+                "advisory_classification_json": (
+                    json.dumps(c.advisory_outcome_classification)
+                    if c.advisory_outcome_classification is not None
+                    else None
+                ),
+                "linked_analysis_id": c.linked_analysis_id,
+                "linked_plan_id": c.linked_plan_id,
+                "linked_sprint_id": c.linked_sprint_id,
+                "source_reference": c.source_reference,
+                "created_at": c.created_at or now,
+                "updated_at": now,
+            },
+            conflict_cols=["contract_id"],
+            pk_col="contract_id",
         )
         if c.checklist_items:
             self.upsert_checklist_items(c.contract_id, c.checklist_items)
@@ -684,45 +597,30 @@ class HistoryService:
         now = utc_now_iso()
         for idx, raw in enumerate(items):
             item = raw if isinstance(raw, ChecklistItem) else ChecklistItem.model_validate(raw)
-            self.db.execute(
-                """
-                INSERT INTO task_checklist_items (
-                    contract_id, item_id, item_order, title, actor_type,
-                    depends_on_json, status, evidence, updated_at
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(contract_id, item_id) DO UPDATE SET
-                    item_order = excluded.item_order,
-                    title = excluded.title,
-                    actor_type = excluded.actor_type,
-                    depends_on_json = excluded.depends_on_json,
-                    status = excluded.status,
-                    evidence = excluded.evidence,
-                    updated_at = excluded.updated_at
-                """,
-                (
-                    contract_id,
-                    item.item_id,
-                    idx,
-                    item.title,
-                    item.actor_type,
-                    json.dumps(item.depends_on),
-                    item.status,
-                    item.evidence,
-                    item.updated_at or now,
-                ),
+            self.db.upsert_row(
+                "task_checklist_items",
+                {
+                    "contract_id": contract_id,
+                    "item_id": item.item_id,
+                    "item_order": idx,
+                    "title": item.title,
+                    "actor_type": item.actor_type,
+                    "depends_on_json": json.dumps(item.depends_on),
+                    "status": item.status,
+                    "evidence": item.evidence,
+                    "updated_at": item.updated_at or now,
+                },
+                conflict_cols=["contract_id", "item_id"],
             )
 
     def get_checklist_items(self, contract_id: str) -> list[dict[str, Any]]:
-        rows = self.db.fetch_all(
-            """
-            SELECT item_id, title, actor_type, depends_on_json, status, evidence, updated_at
-            FROM task_checklist_items
-            WHERE contract_id = ?
-            ORDER BY item_order ASC, id ASC
-            """,
-            (contract_id,),
+        rows = self.db.select_rows(
+            "task_checklist_items",
+            filters={"contract_id": contract_id},
+            order_by="item_order",
+            columns="id,item_order,item_id,title,actor_type,depends_on_json,status,evidence,updated_at",
         )
+        rows.sort(key=lambda r: (int(r.get("item_order") or 0), int(r.get("id") or 0)))
         return [
             {
                 "item_id": r["item_id"],
@@ -747,25 +645,27 @@ class HistoryService:
         allowed = {"pending", "in_progress", "completed", "blocked"}
         if status not in allowed:
             raise ValueError(f"Invalid checklist status '{status}'. Allowed: {sorted(allowed)}.")
-        existing = self.db.fetch_one(
-            "SELECT id FROM task_checklist_items WHERE contract_id = ? AND item_id = ?",
-            (contract_id, item_id),
+        existing = self.db.select_one(
+            "task_checklist_items",
+            filters={"contract_id": contract_id, "item_id": item_id},
+            columns="id",
         )
         if not existing:
             return False
-        self.db.execute(
-            """
-            UPDATE task_checklist_items
-            SET status = ?, evidence = ?, updated_at = ?
-            WHERE contract_id = ? AND item_id = ?
-            """,
-            (status, (evidence or "").strip()[:600], utc_now_iso(), contract_id, item_id),
+        self.db.update_rows(
+            "task_checklist_items",
+            {
+                "status": status,
+                "evidence": (evidence or "").strip()[:600],
+                "updated_at": utc_now_iso(),
+            },
+            filters={"contract_id": contract_id, "item_id": item_id},
         )
         return True
 
     def get_task_contract(self, contract_id: str) -> Optional[dict[str, Any]]:
         """Load a complete TaskOutcomeContract dict with checklist items."""
-        row = self.db.fetch_one("SELECT * FROM task_contracts WHERE contract_id = ?", (contract_id,))
+        row = self.db.select_one("task_contracts", filters={"contract_id": contract_id})
         if not row:
             return None
         adv_raw = row.get("advisory_classification_json")
@@ -798,25 +698,39 @@ class HistoryService:
         }
 
     def list_task_contracts(self, limit: int = 20) -> list[dict[str, Any]]:
-        rows = self.db.fetch_all(
-            """
-            SELECT c.contract_id, c.task_title, c.blocker_category, c.execution_status,
-                   c.linked_analysis_id, c.linked_plan_id, c.linked_sprint_id,
-                   c.source_reference, c.created_at, c.updated_at,
-                   (SELECT COUNT(*) FROM task_checklist_items i WHERE i.contract_id = c.contract_id) AS total_items,
-                   (SELECT COUNT(*) FROM task_checklist_items i WHERE i.contract_id = c.contract_id AND i.status = 'completed') AS completed_items
-            FROM task_contracts c
-            ORDER BY c.updated_at DESC
-            LIMIT ?
-            """,
-            (int(limit),),
+        rows = self.db.select_rows(
+            "task_contracts",
+            order_by="updated_at",
+            desc=True,
+            limit=int(limit),
+            columns="contract_id,task_title,blocker_category,execution_status,linked_analysis_id,linked_plan_id,linked_sprint_id,source_reference,created_at,updated_at",
         )
+        if not rows:
+            return rows
+        cids = [r["contract_id"] for r in rows]
+        items = self.db.select_rows(
+            "task_checklist_items",
+            in_filters={"contract_id": cids},
+            columns="contract_id,status",
+        )
+        counts: dict[str, dict[str, int]] = defaultdict(lambda: {"total_items": 0, "completed_items": 0})
+        for it in items:
+            c = counts[it["contract_id"]]
+            c["total_items"] += 1
+            if it.get("status") == "completed":
+                c["completed_items"] += 1
+        for r in rows:
+            r.update(counts.get(r["contract_id"], {"total_items": 0, "completed_items": 0}))
         return rows
 
     def delete_task_contract(self, contract_id: str) -> bool:
-        existing = self.db.fetch_one("SELECT contract_id FROM task_contracts WHERE contract_id = ?", (contract_id,))
+        existing = self.db.select_one(
+            "task_contracts",
+            filters={"contract_id": contract_id},
+            columns="contract_id",
+        )
         if not existing:
             return False
-        self.db.execute("DELETE FROM task_contracts WHERE contract_id = ?", (contract_id,))
+        self.db.delete_rows("task_contracts", filters={"contract_id": contract_id})
         return True
 

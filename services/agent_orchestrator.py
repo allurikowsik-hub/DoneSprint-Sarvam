@@ -518,7 +518,7 @@ class AgentOrchestratorService:
 
         context_suffix = " | ".join(notes)[:300]
         enriched = dict(step.arguments)
-        for field in ("focus_areas", "setup_notes", "key_features", "topics"):
+        for field in ("focus_areas", "setup_notes", "key_features", "topics", "project_goal", "objective", "evidence"):
             if field in enriched and isinstance(enriched[field], str):
                 combined = f"{enriched[field].strip()} ({context_suffix})".strip()
                 enriched[field] = combined[:395]
@@ -610,25 +610,30 @@ class AgentOrchestratorService:
                     )
                 try:
                     enriched_args = self._enrich_args_with_upstream_context(step, step_map)
-                    validated_args = self.registry.validate_args(step.tool_name, enriched_args)
-
-                    proposal = self.action_engine.propose_action(step.tool_name, validated_args)
-                    saved = self.action_engine.approve_and_save(proposal, user_approved=True)
+                    out = self.registry.execute_tool(
+                        step.tool_name,
+                        enriched_args,
+                        user_approved=True,
+                        action_engine=self.action_engine,
+                        history_service=self.history,
+                    )
 
                     step.status = "completed"
-                    step.filename = saved.filename
-                    step.saved_path = saved.saved_path
-                    step.output_title = saved.title
-                    step.output_summary = saved.explanation
-                    step.record_id = saved.record_id
+                    step.filename = out.filename
+                    step.saved_path = out.saved_path
+                    step.output_title = out.title
+                    step.output_summary = out.summary
+                    step.record_id = out.record_id
 
-                    file_path = Path(saved.saved_path) if saved.saved_path else Path("")
-                    verification = self.registry.verify_output(
-                        step.tool_name,
-                        file_path,
-                        saved.content_markdown,
-                        validated_args,
-                    )
+                    verification = out.verification
+                    if verification is None:
+                        file_path = Path(out.saved_path) if out.saved_path else Path("")
+                        verification = self.registry.verify_output(
+                            step.tool_name,
+                            file_path,
+                            out.content_markdown,
+                            out.input_payload,
+                        )
                     step.verification = verification
                     step.finished_at = utc_now_iso()
 
@@ -643,7 +648,7 @@ class AgentOrchestratorService:
                                 verification.summary,
                                 step_id=sid,
                                 attempt=attempt,
-                                metadata={"filename": saved.filename},
+                                metadata={"filename": out.filename},
                             )
                         break
 
@@ -715,8 +720,26 @@ class AgentOrchestratorService:
             raise OrchestrationError(f"Cannot stage '{step_id}': upstream step(s) failed/skipped: {', '.join(blocked)}.")
 
         enriched_args = self._enrich_args_with_upstream_context(step, step_map)
-        validated_args = self.registry.validate_args(step.tool_name, enriched_args)
-        proposal = self.action_engine.propose_action(step.tool_name, validated_args)
+        out = self.registry.preview_tool(
+            step.tool_name,
+            enriched_args,
+            action_engine=self.action_engine,
+            history_service=self.history,
+        )
+        raw_prop = (out.structured_data or {}).get("proposal")
+        if raw_prop:
+            proposal = ActionProposal.model_validate(raw_prop)
+        else:
+            proposal = ActionProposal(
+                proposal_id=str(uuid.uuid4())[:8],
+                action_type=step.tool_name,  # type: ignore[arg-type]
+                title=out.title,
+                explanation=out.summary,
+                filename=out.filename,
+                content_markdown=out.content_markdown,
+                input_payload=dict(out.input_payload),
+                approved=False,
+            )
         self._safe_log(
             plan.plan_id,
             "step_preview_staged",
@@ -751,18 +774,26 @@ class AgentOrchestratorService:
             )
 
         now = utc_now_iso()
-        saved = self.action_engine.approve_and_save(
-            proposal,
-            user_approved=True,
-            edited_markdown=edited_markdown,
-        )
-        file_path = Path(saved.saved_path) if saved.saved_path else Path("")
-        verification = self.registry.verify_output(
+        tool_def = self.registry.get(step.tool_name)
+        staged_arg = proposal if tool_def.tool_kind == "deliverable" else None
+        out = self.registry.execute_tool(
             step.tool_name,
-            file_path,
-            saved.content_markdown,
             proposal.input_payload,
+            user_approved=True,
+            staged_proposal=staged_arg,
+            edited_markdown=edited_markdown,
+            action_engine=self.action_engine,
+            history_service=self.history,
         )
+        verification = out.verification
+        if verification is None:
+            file_path = Path(out.saved_path) if out.saved_path else Path("")
+            verification = self.registry.verify_output(
+                step.tool_name,
+                file_path,
+                out.content_markdown,
+                out.input_payload,
+            )
 
         if verification.verified:
             new_status: StepStatus = "verified"
@@ -775,11 +806,11 @@ class AgentOrchestratorService:
         step_map[step_id] = step.model_copy(
             update={
                 "status": new_status,
-                "filename": saved.filename,
-                "saved_path": saved.saved_path,
-                "output_title": saved.title,
-                "output_summary": saved.explanation,
-                "record_id": saved.record_id,
+                "filename": out.filename,
+                "saved_path": out.saved_path,
+                "output_title": out.title,
+                "output_summary": out.summary,
+                "record_id": out.record_id,
                 "verification": verification,
                 "error": err_msg,
                 "started_at": step.started_at or now,
@@ -797,7 +828,7 @@ class AgentOrchestratorService:
                 new_status,
                 verification.summary if new_status == "verified" else (err_msg or "Verification failed"),
                 step_id=step_id,
-                metadata={"filename": saved.filename, "content_approved": True},
+                metadata={"filename": out.filename, "content_approved": True},
             )
         return updated
 

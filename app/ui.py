@@ -16,7 +16,6 @@ from app.state import navigate_to
 from database.db import get_db
 from services.accountability_coach import AccountabilityCoachService
 from services.action_engine import (
-    ACTION_REGISTRY,
     ActionEngineError,
     ActionEngineService,
     recommend_action_for_task,
@@ -26,6 +25,7 @@ from services.agent_orchestrator import (
     AgentPlan,
     OrchestrationError,
 )
+from services.tool_registry import ToolRegistryError, get_tool_registry
 from services.focus_sprint import (
     FocusSprintService,
     compute_elapsed_seconds,
@@ -1065,6 +1065,9 @@ def render_task_analysis() -> None:
             if suggested == "none":
                 suggested = recommend_action_for_task(last.get("raw_task", ""))
 
+            reg = get_tool_registry()
+            has_reg_tool = reg.has_tool(suggested)
+
             act_c1, act_c2, act_c3 = st.columns(3)
             with act_c1:
                 if st.button("Convert to 15-Min Focus Sprint →", type="primary", use_container_width=True, key="ta_send_sprint"):
@@ -1075,9 +1078,9 @@ def render_task_analysis() -> None:
                     navigate_to("Focus Sprint")
                     st.rerun()
             with act_c2:
-                tool_label = ACTION_REGISTRY[suggested].display_name if suggested in ACTION_REGISTRY else "Open AI Action Center"
+                tool_label = reg.get(suggested).display_name if has_reg_tool else "Open AI Action Center"
                 if st.button(f"Draft Deliverable: {tool_label} →", use_container_width=True, key="ta_send_action"):
-                    if suggested in ACTION_REGISTRY:
+                    if has_reg_tool:
                         st.session_state["action_prefill_tool"] = suggested
                     st.session_state["action_prefill_topic"] = last.get("raw_task") or last.get("task_summary", "")
                     navigate_to("AI Action Center")
@@ -1088,7 +1091,7 @@ def render_task_analysis() -> None:
                         try:
                             orch = AgentOrchestratorService()
                             raw_t = last.get("raw_task") or last.get("task_summary", "")
-                            plan = orch.create_plan(goal=raw_t) if suggested in ACTION_REGISTRY else None
+                            plan = orch.create_plan(goal=raw_t) if has_reg_tool else None
                             contract = orch.build_outcome_contract(
                                 task_title=str(last.get("task_summary") or raw_t)[:120],
                                 original_instruction=raw_t,
@@ -1468,11 +1471,12 @@ def render_action_center() -> None:
     _render_missing_key_banner()
 
     engine = ActionEngineService()
-    tools = engine.list_tools()
+    reg = get_tool_registry()
+    tools = reg.list_tools()
     tool_names = [t.name for t in tools]
 
     tab_agent, tab_create, tab_saved = st.tabs(
-        ["Multi-Step Agent Plan", "Draft New Deliverable", "Saved Deliverables"]
+        ["Multi-Step Agent Plan", "Draft / Run Tool", "Saved Deliverables"]
     )
 
     with tab_agent:
@@ -1489,12 +1493,14 @@ def render_action_center() -> None:
                 selected = st.session_state.get("action_prefill_tool") == tool.name
                 border = "#6366F1" if selected else "rgba(148,163,184,0.16)"
                 bg = "rgba(99,102,241,0.14)" if selected else "rgba(17,24,39,0.85)"
+                badge_txt = "WORKSPACE" if tool.tool_kind == "workspace" else "DELIVERABLE"
                 with tcols[idx]:
                     st.markdown(
                         f"""
-                        <div class="ds-card" style="border-color:{border};background:{bg};padding:12px 14px;min-height:108px;margin-bottom:8px;">
-                            <div style="font-weight:700;color:#F8FAFC;font-size:0.88rem;">{html.escape(tool.display_name)}</div>
-                            <div class="ds-muted" style="font-size:0.78rem;margin-top:4px;">{html.escape(tool.description)}</div>
+                        <div class="ds-card" style="border-color:{border};background:{bg};padding:12px 14px;min-height:118px;margin-bottom:8px;">
+                            <div style="font-size:0.65rem;letter-spacing:0.06em;color:#93C5FD;font-weight:700;">{badge_txt}</div>
+                            <div style="font-weight:700;color:#F8FAFC;font-size:0.88rem;margin-top:2px;">{html.escape(tool.display_name)}</div>
+                            <div class="ds-muted" style="font-size:0.77rem;margin-top:4px;">{html.escape(tool.description)}</div>
                         </div>
                         """,
                         unsafe_allow_html=True,
@@ -1506,10 +1512,10 @@ def render_action_center() -> None:
             else 0
         )
         chosen_tool = st.selectbox(
-            "Select controlled AI action",
+            "Select controlled tool",
             options=tool_names,
             index=default_idx,
-            format_func=lambda k: ACTION_REGISTRY[k].display_name,
+            format_func=lambda k: reg.get(k).display_name,
             key="ac_tool_select",
         )
         st.session_state["action_prefill_tool"] = chosen_tool
@@ -1642,17 +1648,96 @@ def render_action_center() -> None:
                     "days": int(s_days),
                     "export_ics": bool(exp_ics),
                 }
+            elif chosen_tool == "audit_project_workspace":
+                ws_dir = st.text_input(
+                    "Authorized project folder path",
+                    placeholder="e.g., /home/user/my_project",
+                )
+                p_goal = st.text_input(
+                    "Audit goal (optional)",
+                    value=prefill_topic[:120],
+                    placeholder="e.g., Check README completeness and submission readiness",
+                )
+                max_f = st.slider("Max files to scan", min_value=20, max_value=400, value=120, step=20)
+                raw_inputs = {
+                    "workspace_dir": ws_dir,
+                    "project_goal": p_goal,
+                    "max_files": int(max_f),
+                }
+            elif chosen_tool == "organize_workspace_files":
+                ws_dir = st.text_input(
+                    "Authorized folder path to organize",
+                    placeholder="e.g., /home/user/Downloads/project_dump",
+                )
+                raw_inputs = {
+                    "workspace_dir": ws_dir,
+                }
+            elif chosen_tool == "execute_checklist":
+                c1, c2 = st.columns([2, 1])
+                chk_title = c1.text_input(
+                    "Task checklist title",
+                    value=prefill_topic[:120],
+                    placeholder="e.g., Release Readiness Checklist",
+                )
+                op = c2.selectbox(
+                    "Operation",
+                    ["create_or_sync", "update_item", "progress_report"],
+                    index=0,
+                )
+                items_txt = st.text_area(
+                    "Checklist items (one per line, for create/sync)",
+                    placeholder="Draft outline\nReview edge cases\nWrite final summary",
+                    height=80,
+                )
+                c3, c4 = st.columns(2)
+                cid = c3.text_input("Existing Contract ID (optional)", placeholder="e.g., ctr_12ab34cd")
+                iid = c4.text_input("Item ID to update (when update_item)", placeholder="e.g., user_1")
+                c5, c6 = st.columns(2)
+                istatus = c5.selectbox("New item status", ["completed", "in_progress", "blocked", "pending"], index=0)
+                uconf = c6.checkbox("I confirm this item status update & evidence", value=False)
+                ev = st.text_input("Supporting evidence note (optional)", placeholder="e.g., Reviewed 10 questions cleanly")
+                raw_inputs = {
+                    "task_title": chk_title,
+                    "items": [ln.strip() for ln in items_txt.splitlines() if ln.strip()],
+                    "contract_id": cid.strip() or None,
+                    "operation": op,
+                    "item_id": iid.strip() or None,
+                    "item_status": istatus if op == "update_item" else None,
+                    "evidence": ev,
+                    "user_confirmed": bool(uconf),
+                }
 
-            submitted = st.form_submit_button("Generate Proposal for Review", type="primary", use_container_width=True)
+            submitted = st.form_submit_button("Preview Action Before Approval", type="primary", use_container_width=True)
 
         if submitted:
-            with st.spinner("Validating schema and drafting proposal with Sarvam AI…"):
+            with st.spinner("Validating schema & generating safe preview…"):
                 try:
-                    proposal = engine.propose_action(chosen_tool, raw_inputs)
+                    preview_out = reg.preview_tool(
+                        chosen_tool,
+                        raw_inputs,
+                        action_engine=engine,
+                        history_service=HistoryService(),
+                    )
+                    raw_prop = (preview_out.structured_data or {}).get("proposal")
+                    if raw_prop:
+                        proposal = ActionProposal.model_validate(raw_prop)
+                    else:
+                        import uuid
+
+                        proposal = ActionProposal(
+                            proposal_id=str(uuid.uuid4())[:8],
+                            action_type=chosen_tool,  # type: ignore[arg-type]
+                            title=preview_out.title,
+                            explanation=preview_out.summary,
+                            filename=preview_out.filename,
+                            content_markdown=preview_out.content_markdown,
+                            input_payload=dict(preview_out.input_payload),
+                            approved=False,
+                        )
                     st.session_state["pending_proposal"] = proposal.model_dump()
                     st.session_state["last_approved_action"] = None
-                    st.success("Proposal generated! Review it below and explicitly approve to save.")
-                except (ActionEngineError, SarvamServiceError) as exc:
+                    st.success("Preview ready! Review it below and explicitly approve before anything is executed or saved.")
+                except (ActionEngineError, ToolRegistryError, SarvamServiceError) as exc:
                     st.error(str(exc))
 
         # Review & Approval Gate
@@ -1664,7 +1749,7 @@ def render_action_center() -> None:
                 f"""
                 <div class="ds-card" style="border-color:rgba(245,158,11,0.45);">
                     <div style="font-size:0.72rem;font-weight:700;letter-spacing:0.08em;color:#FCD34D;text-transform:uppercase;">
-                        Awaiting Your Explicit Approval — Not Saved Yet
+                        Awaiting Your Explicit Approval — Not Executed or Saved Yet
                     </div>
                     <div style="font-size:1.15rem;font-weight:700;color:#F8FAFC;margin:4px 0;">{html.escape(proposal.title)}</div>
                     <div class="ds-muted">{html.escape(proposal.explanation)}</div>
@@ -1673,8 +1758,8 @@ def render_action_center() -> None:
                 unsafe_allow_html=True,
             )
 
-            custom_fname = st.text_input("Output filename (saved inside generated/)", value=proposal.filename, key="ac_review_fname")
-            pv_tab, ed_tab = st.tabs(["Preview Markdown", "Edit Before Saving"])
+            custom_fname = st.text_input("Output filename (saved inside user generated/)", value=proposal.filename, key="ac_review_fname")
+            pv_tab, ed_tab = st.tabs(["Preview", "Edit Before Executing"])
             with pv_tab:
                 st.markdown(proposal.content_markdown)
             with ed_tab:
@@ -1686,42 +1771,60 @@ def render_action_center() -> None:
                 )
 
             confirm_check = st.checkbox(
-                "I have reviewed this generated deliverable and approve saving it locally.",
+                "I have reviewed this action and explicitly approve executing & saving the verified output.",
                 key=f"ac_confirm_chk_{proposal.proposal_id}",
             )
             ab1, ab2 = st.columns([1.4, 1])
             with ab1:
                 if st.button(
-                    "Approve & Save Deliverable",
+                    "Approve, Execute & Verify",
                     type="primary",
                     disabled=not confirm_check,
                     use_container_width=True,
                     key="ac_approve_btn",
                 ):
                     try:
-                        saved = engine.approve_and_save(
-                            proposal,
+                        t_def = reg.get(proposal.action_type)
+                        exec_out = reg.execute_tool(
+                            proposal.action_type,
+                            proposal.input_payload,
                             user_approved=True,
-                            edited_markdown=edited_md,
+                            staged_proposal=(proposal if t_def.tool_kind == "deliverable" else None),
+                            edited_markdown=edited_md if t_def.tool_kind == "deliverable" else None,
                             custom_filename=custom_fname,
+                            action_engine=engine,
+                            history_service=HistoryService(),
                         )
-                        st.session_state["last_approved_action"] = saved.model_dump()
+                        saved_prop = proposal.model_copy(
+                            update={
+                                "filename": exec_out.filename,
+                                "content_markdown": exec_out.content_markdown,
+                                "approved": True,
+                                "saved_path": exec_out.saved_path,
+                                "companion_files": exec_out.companion_files,
+                                "record_id": exec_out.record_id,
+                            }
+                        )
+                        st.session_state["last_approved_action"] = saved_prop.model_dump()
                         st.session_state["pending_proposal"] = None
-                        st.success(f"Approved and saved to `generated/{saved.filename}`.")
+                        if exec_out.verification and exec_out.verification.verified:
+                            st.success(f"Approved, saved & verified: `generated/{exec_out.filename}` ({exec_out.verification.summary})")
+                        elif exec_out.verification:
+                            st.warning(f"Saved `generated/{exec_out.filename}`, verification partial: {exec_out.verification.summary}")
                         st.rerun()
-                    except ActionEngineError as exc:
+                    except (ActionEngineError, ToolRegistryError) as exc:
                         st.error(str(exc))
             with ab2:
-                if st.button("Cancel & Discard Proposal", use_container_width=True, key="ac_cancel_btn"):
+                if st.button("Cancel & Discard Preview", use_container_width=True, key="ac_cancel_btn"):
                     st.session_state["pending_proposal"] = None
-                    st.info("Proposal discarded. Nothing was written to disk.")
+                    st.info("Preview discarded. Nothing was executed or written to disk.")
                     st.rerun()
 
         last_saved = st.session_state.get("last_approved_action")
         if last_saved:
             from app.workspace_ui import render_artifact_downloads
 
-            st.success(f"Approved and saved locally to `generated/{last_saved['filename']}`.")
+            st.success(f"Approved and saved to `generated/{last_saved['filename']}`.")
             if last_saved.get("saved_path"):
                 render_artifact_downloads(
                     last_saved["saved_path"],
@@ -1742,20 +1845,27 @@ def render_action_center() -> None:
     with tab_saved:
         saved_rows = engine.list_saved_actions(limit=30)
         if not saved_rows:
-            st.info("No approved deliverables yet. Draft and approve an action in the first tab.")
+            st.info("No approved deliverables yet. Preview and approve a tool in the second tab.")
         else:
             for row in saved_rows:
-                tool_disp = ACTION_REGISTRY.get(row["action_type"], None)
+                tool_disp = reg.get(row["action_type"]) if reg.has_tool(row["action_type"]) else None
                 label_type = tool_disp.display_name if tool_disp else row["action_type"]
                 with st.expander(f"{row['filename']} · {row['title']} ({_format_timestamp(row['approved_at'])})"):
                     st.caption(f"Tool: {label_type} · Local path: `generated/{row['filename']}`")
                     st.markdown(row["content_markdown"])
                     d1, d2 = st.columns([2, 1])
                     with d1:
+                        dl_loaded = engine.read_user_artifact_bytes(
+                            record_id=row["id"],
+                            filename=row["filename"],
+                            saved_path=row.get("file_path"),
+                        )
+                        dl_bytes = dl_loaded[0] if dl_loaded else row["content_markdown"].encode("utf-8")
+                        dl_name = dl_loaded[1] if dl_loaded else row["filename"]
                         st.download_button(
-                            label=f"Download {row['filename']}",
-                            data=row["content_markdown"].encode("utf-8"),
-                            file_name=row["filename"],
+                            label=f"Download {dl_name}",
+                            data=dl_bytes,
+                            file_name=dl_name,
                             mime="text/markdown",
                             key=f"ac_dl_{row['id']}",
                         )

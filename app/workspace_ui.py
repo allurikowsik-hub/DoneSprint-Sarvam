@@ -66,36 +66,55 @@ def render_artifact_downloads(
     key_prefix: str = "art",
     show_preview: bool = False,
 ) -> None:
-    """Render real file preview and download buttons for a saved Markdown file and companion .ics file."""
-    if not saved_path:
-        return
-    md_path = Path(saved_path)
-    if not md_path.is_file():
-        st.caption(f"⚠️ Expected file not found on disk: `{filename or md_path.name}`")
+    """Render user-scoped file preview and download buttons with Supabase Storage fallback."""
+    if not saved_path and not filename:
         return
 
-    md_text = md_path.read_text(encoding="utf-8", errors="replace")
-    dl_name = filename or md_path.name
-    ics_path = md_path.with_suffix(".ics")
+    from services.action_engine import ActionEngineService
+
+    engine = ActionEngineService()
+    try:
+        md_loaded = engine.read_user_artifact_bytes(filename=filename, saved_path=saved_path)
+    except PermissionError:
+        st.warning("Sign in to download generated deliverables.")
+        return
+
+    if md_loaded is None:
+        fallback_label = filename or (Path(saved_path).name if saved_path else "deliverable.md")
+        st.caption(f"⚠️ Deliverable unavailable or belongs to another account: `{fallback_label}`")
+        return
+
+    md_bytes, dl_name = md_loaded
+    md_text = md_bytes.decode("utf-8", errors="replace")
+
+    ics_bytes: Optional[bytes] = None
+    ics_name = Path(dl_name).with_suffix(".ics").name
+    if Path(dl_name).suffix.lower() != ".ics":
+        try:
+            ics_loaded = engine.read_user_artifact_bytes(filename=ics_name)
+            if ics_loaded is not None:
+                ics_bytes, ics_name = ics_loaded
+        except PermissionError:
+            ics_bytes = None
 
     if show_preview:
         if st.toggle(f"Preview `{dl_name}`", value=False, key=f"{key_prefix}_pv_tog"):
             st.markdown(md_text)
 
-    if ics_path.is_file():
+    if ics_bytes is not None:
         c1, c2 = st.columns(2)
         c1.download_button(
             f"⬇ Download {dl_name}",
-            data=md_text.encode("utf-8"),
+            data=md_bytes,
             file_name=dl_name,
             mime="text/markdown",
             use_container_width=True,
             key=f"{key_prefix}_dl_md",
         )
         c2.download_button(
-            f"📅 Download {ics_path.name}",
-            data=ics_path.read_text(encoding="utf-8", errors="replace").encode("utf-8"),
-            file_name=ics_path.name,
+            f"📅 Download {ics_name}",
+            data=ics_bytes,
+            file_name=ics_name,
             mime="text/calendar",
             use_container_width=True,
             key=f"{key_prefix}_dl_ics",
@@ -103,7 +122,7 @@ def render_artifact_downloads(
     else:
         st.download_button(
             f"⬇ Download {dl_name}",
-            data=md_text.encode("utf-8"),
+            data=md_bytes,
             file_name=dl_name,
             mime="text/markdown",
             use_container_width=True,

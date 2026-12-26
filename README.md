@@ -63,38 +63,41 @@ DoneSprint/
 ├── app.py                              # Streamlit entrypoint
 ├── app/
 │   ├── __init__.py
+│   ├── auth_ui.py                      # Supabase Auth gate & automatic token refresh
 │   ├── workspace_ui.py                 # 5-Question Execution Workspace & artifact downloads
 │   ├── ui.py                           # Task Analysis, Action Center, Sprint, History, Insights, Settings
-│   ├── navigation.py                   # Dark SaaS sidebar, active sprint badge, API status
-│   └── state.py                        # Centralized session state & safe routing
+│   ├── navigation.py                   # Dark SaaS sidebar, active sprint badge, Sign Out
+│   └── state.py                        # User-scoped session state & account-switch cleanup
 ├── services/
 │   ├── __init__.py
+│   ├── auth_service.py                 # Supabase GoTrue REST auth & ContextVar identity
 │   ├── models.py                       # Shared Pydantic schemas & TaskOutcomeContract
 │   ├── sarvam_client.py                # Single reusable Sarvam SDK & Token Factory gateway
 │   ├── speech_service.py               # Saaras v4 STT (<= 30s REST, 5 modes)
-│   ├── voice_service.py                # Bulbul v4 Flash TTS (11 langs, cached)
+│   ├── voice_service.py                # Bulbul v4 Flash TTS (11 langs, per-user cached)
 │   ├── translation_service.py          # Mayura & Sarvam Translate (23 langs, chunked)
 │   ├── document_service.py             # Sarvam Vision Doc AI (async Parse/Extract + brief)
 │   ├── embedding_service.py            # EmbeddingGemma 2 semantic memory (768-dim)
 │   ├── decision_service.py             # Sarvam Prism typed Decisions API (advisory only)
 │   ├── task_analyzer.py                # Memory-aware task understanding & analysis
 │   ├── procrastination_detector.py     # 8-category blocker engine & playbook
-│   ├── action_engine.py                # 7 safe deliverable tools, ICS export & approval-gated save
+│   ├── action_engine.py                # 7 safe deliverable tools, ICS export & per-user storage
 │   ├── tool_registry.py                # Central allowlist registry & hardened verifiers
 │   ├── workspace_tools.py              # Checklist Executor, Project Assistant & Safe File Organizer
 │   ├── agent_orchestrator.py           # Multi-step DAG planner, staged previews, contracts, audit
 │   ├── focus_sprint.py                 # Sprint planner + deterministic local timer
 │   ├── accountability_coach.py         # Live-context sprint coach with pacing alerts
-│   ├── history_service.py              # Persistent SQLite CRUD, contracts, logs & hybrid retrieval
+│   ├── history_service.py              # Scoped CRUD, contracts, logs & hybrid retrieval
 │   └── insights_service.py             # Real analytics + grounded AI synthesis
 ├── database/
 │   ├── __init__.py
-│   ├── db.py                           # SQLite WAL abstraction + scoped cost summary
-│   └── schema.sql                      # 19 normalized tables & indexes
+│   ├── db.py                           # User-scoped DB router (Supabase PostgREST or SQLite fallback)
+│   ├── supabase_backend.py             # JWT-authenticated Supabase PostgREST + private Storage client
+│   └── schema.sql                      # 19 user-owned tables & indexes (SQLite + Supabase RLS parity)
 ├── prompts/                            # Externalized prompt templates (.txt)
 ├── assets/styles/theme.css             # Dark SaaS stylesheet
-├── generated/                          # Approved local Markdown & .ics outputs (gitignored)
-├── tests/                              # 99 automated pytest tests (0 API credits)
+├── generated/                          # User-scoped approved Markdown & .ics outputs (gitignored)
+├── tests/                              # Automated pytest suite (0 API credits)
 ├── docs/
 │   ├── architecture.md
 │   └── development_progress.md
@@ -115,8 +118,8 @@ cd DoneSprint
 python3 -m venv .venv
 source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-cp .env.example .env        # Add your SARVAM_API_KEY inside .env
-pytest -v                   # 99 tests, 0 API credits
+cp .env.example .env        # Add SARVAM_API_KEY + SUPABASE_URL + SUPABASE_PUBLISHABLE_KEY (or set DONESPRINT_ALLOW_LOCAL_DEV=true)
+pytest -v                   # Mocked suite + isolation tests, 0 API credits
 streamlit run app.py
 ```
 
@@ -132,9 +135,11 @@ Open `http://localhost:8501` in your browser.
    - **Branch:** `main`
    - **Main file path:** `app.py`
    - **Python version:** `3.12`
-3. Under **Advanced settings → Secrets**, add your single `SARVAM_API_KEY` (it works across all 8 Sarvam models) and optional model overrides:
+3. Under **Advanced settings → Secrets**, add your single `SARVAM_API_KEY` plus public Supabase client configuration (`SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` — **never** add `service_role` keys):
    ```toml
    SARVAM_API_KEY = "your_actual_sarvam_api_key"
+   SUPABASE_URL = "https://your-project-ref.supabase.co"
+   SUPABASE_PUBLISHABLE_KEY = "your_supabase_publishable_key"
    SARVAM_MODEL = "sarvam-105b-conversations"
    SARVAM_SPEECH_MODEL = "saaras:v4"
    SARVAM_TTS_MODEL = "bulbul:v4-flash"
@@ -144,13 +149,14 @@ Open `http://localhost:8501` in your browser.
    SARVAM_EMBEDDING_MODEL = "embeddinggemma-2"
    SARVAM_DECISION_MODEL = "sarvam-prism"
    ```
-4. Click **Deploy**. *(Note: SQLite and `data/` caches on Streamlit Community Cloud are ephemeral across container sleeps/redeploys; swap `database/db.py` to Postgres/Supabase for permanent multi-device persistence.)*
+4. Click **Deploy**. User accounts, execution history, task contracts, semantic memories, and generated artifacts persist per authenticated user via Supabase Postgres (enforced with Row-Level Security) and private Supabase Storage (`donesprint-artifacts`).
 
 ---
 
 ## Verification Snapshot
 
-- **Automated tests:** `99 passed` (`pytest -v`, mocked, 0 API credits) — covers contracts, content-level approvals, all 7 tool verifiers, `.ics` export, Checklist Executor, Project Completion Assistant, Safe File Organizer, flagship E2E interview demo, rejection propagation, and all multimodal service validations.
+- **Automated tests:** `109 passed` (`pytest -v`, mocked, 0 API credits) — covers contracts, content-level approvals, all 10 central `ToolRegistry` tools (`7` deliverable + `3` workspace tools: Project Audit, Safe File Organizer, Checklist Executor) and their verifiers, `.ics` export, flagship E2E interview demo, multi-user DB/file/session isolation & legacy SQLite quarantine, and all multimodal service validations.
+- **Multi-user privacy & RLS (Supabase Cloud):** 19 tables in Postgres with `ENABLE + FORCE ROW LEVEL SECURITY` scoped to `(SELECT auth.uid()) = user_id`, private bucket `donesprint-artifacts` scoped by `(storage.foldername(name))[1] = (SELECT auth.uid()::text)`, and `anon` REST queries confirmed blocked with HTTP `401` (`0` Supabase security advisor lints).
 - **Verified locally with live API calls:** `sarvam-105b-conversations` (`task_analysis`, `sprint_plan`, `accountability_coach`, `action_generate_interview_questions`) and `saaras:v4` (`speech_to_text`, 5/5 ok in local DB).
 - **Verified on mocked tests (live Cloud re-verification recommended):** `bulbul:v4-flash`, `mayura:v1`, `sarvam-translate:v1` (not yet end-to-end verified across all 23 languages), `embeddinggemma-2`, `sarvam-prism`, and `sarvam-vision-v1` (Parse job confirmed completed on Cloud prior to `df98b82` ZIP/blocks fix; re-test full Parse → Understand → Plan flow on Cloud after deploy).
 - **Not implemented / excluded:** Sarvam Dictate, Voice Agents, Content Studio, and Cowork (no verified public SDK workflow in `sarvamai 0.1.52`).

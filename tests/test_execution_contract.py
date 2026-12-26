@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -129,7 +130,8 @@ def test_contract_lifecycle_requires_user_action_before_verified_completed(tmp_p
     # Approve exact staged content -> saved + verified
     plan = orch.approve_staged_output(plan, "step_1", proposal, user_approved=True)
     assert plan.status == "completed"
-    assert (gen_dir / "py_interview.md").is_file()
+    step1_done = next(s for s in plan.steps if s.step_id == "step_1")
+    assert step1_done.saved_path is not None and Path(step1_done.saved_path).is_file()
 
     # Sync contract: agent work is verified, but 2 user steps remain -> MUST be requires_user_action!
     contract = orch.sync_contract_with_plan(contract, plan)

@@ -271,40 +271,26 @@ class EmbeddingService:
         metadata: dict[str, Any],
     ) -> None:
         now = utc_now_iso()
-        self.db.execute(
-            """
-            INSERT INTO semantic_memories (
-                source_type, source_id, title, content_text, content_hash,
-                model, dimensions, embedding_json, metadata_json, created_at, updated_at
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(source_type, source_id) DO UPDATE SET
-                title = excluded.title,
-                content_text = excluded.content_text,
-                content_hash = excluded.content_hash,
-                model = excluded.model,
-                dimensions = excluded.dimensions,
-                embedding_json = excluded.embedding_json,
-                metadata_json = excluded.metadata_json,
-                updated_at = excluded.updated_at
-            """,
-            (
-                source_type,
-                source_id,
-                title[:200],
-                content_text[:MAX_INPUT_CHARS],
-                content_hash,
-                model,
-                len(embedding),
-                json.dumps(embedding),
-                json.dumps(metadata, ensure_ascii=False),
-                now,
-                now,
-            ),
+        self.db.upsert_row(
+            "semantic_memories",
+            {
+                "source_type": source_type,
+                "source_id": source_id,
+                "title": title[:200],
+                "content_text": content_text[:MAX_INPUT_CHARS],
+                "content_hash": content_hash,
+                "model": model,
+                "dimensions": len(embedding),
+                "embedding_json": json.dumps(embedding),
+                "metadata_json": json.dumps(metadata, ensure_ascii=False),
+                "created_at": now,
+                "updated_at": now,
+            },
+            conflict_cols=["user_id", "source_type", "source_id"],
         )
 
     def _get_existing_hashes(self) -> dict[tuple[str, str], str]:
-        rows = self.db.fetch_all("SELECT source_type, source_id, content_hash FROM semantic_memories")
+        rows = self.db.select_rows("semantic_memories", columns="source_type, source_id, content_hash")
         return {(r["source_type"], r["source_id"]): r["content_hash"] for r in rows}
 
     def index_record(
@@ -323,9 +309,10 @@ class EmbeddingService:
             return False
         content_hash = compute_content_hash(clean_text)
         if not force:
-            existing = self.db.fetch_one(
-                "SELECT content_hash FROM semantic_memories WHERE source_type = ? AND source_id = ?",
-                (source_type, str(source_id)),
+            existing = self.db.select_one(
+                "semantic_memories",
+                filters={"source_type": source_type, "source_id": str(source_id)},
+                columns="content_hash",
             )
             if existing and existing.get("content_hash") == content_hash:
                 return False
@@ -355,7 +342,7 @@ class EmbeddingService:
         skipped = 0
 
         # 1. Task analyses
-        for row in self.db.fetch_all("SELECT * FROM task_analyses ORDER BY id ASC"):
+        for row in self.db.select_rows("task_analyses", order_by="id", desc=False):
             sid, title, content, meta = build_analysis_memory(row)
             chash = compute_content_hash(content)
             if existing.get(("task_analysis", sid)) == chash:
@@ -364,8 +351,11 @@ class EmbeddingService:
                 candidates.append(("task_analysis", sid, title, content, chash, meta))
 
         # 2. Finalized sprints (never index live in_progress/paused drafts)
-        for row in self.db.fetch_all(
-            "SELECT * FROM sprints WHERE status IN ('completed', 'partial', 'interrupted') ORDER BY id ASC"
+        for row in self.db.select_rows(
+            "sprints",
+            in_filters={"status": ("completed", "partial", "interrupted")},
+            order_by="id",
+            desc=False,
         ):
             sid, title, content, meta = build_sprint_memory(row)
             chash = compute_content_hash(content)
@@ -374,18 +364,22 @@ class EmbeddingService:
             else:
                 candidates.append(("sprint", sid, title, content, chash, meta))
 
-        # 3. Agent plans with step counts
-        for row in self.db.fetch_all(
-            """
-            SELECT p.*,
-                (SELECT COUNT(*) FROM agent_plan_steps s WHERE s.plan_id = p.plan_id) AS total_steps,
-                (SELECT COUNT(*) FROM agent_plan_steps s WHERE s.plan_id = p.plan_id AND s.status = 'verified') AS verified_steps,
-                (SELECT COUNT(*) FROM agent_plan_steps s WHERE s.plan_id = p.plan_id AND s.status = 'failed') AS failed_steps
-            FROM agent_plans p
-            ORDER BY p.created_at ASC
-            """
-        ):
-            sid, title, content, meta = build_agent_plan_memory(row)
+        # 3. Agent plans with step counts (strictly user-scoped)
+        step_rows = self.db.select_rows("agent_plan_steps", columns="plan_id, status")
+        step_counts: dict[str, dict[str, int]] = {}
+        for sr in step_rows:
+            pid = str(sr.get("plan_id") or "")
+            bucket = step_counts.setdefault(pid, {"total_steps": 0, "verified_steps": 0, "failed_steps": 0})
+            bucket["total_steps"] += 1
+            if sr.get("status") == "verified":
+                bucket["verified_steps"] += 1
+            elif sr.get("status") == "failed":
+                bucket["failed_steps"] += 1
+
+        for row in self.db.select_rows("agent_plans", order_by="created_at", desc=False):
+            counts = step_counts.get(str(row["plan_id"]), {"total_steps": 0, "verified_steps": 0, "failed_steps": 0})
+            enriched_row = {**row, **counts}
+            sid, title, content, meta = build_agent_plan_memory(enriched_row)
             chash = compute_content_hash(content)
             if existing.get(("agent_plan", sid)) == chash:
                 skipped += 1
@@ -427,14 +421,14 @@ class EmbeddingService:
         }
 
     def count_memories(self) -> int:
-        row = self.db.fetch_one("SELECT COUNT(*) AS cnt FROM semantic_memories")
-        return int(row["cnt"]) if row else 0
+        return self.db.count_rows("semantic_memories")
 
     def get_memory_stats(self) -> dict[str, Any]:
-        rows = self.db.fetch_all(
-            "SELECT source_type, COUNT(*) AS cnt FROM semantic_memories GROUP BY source_type"
-        )
-        by_type = {r["source_type"]: int(r["cnt"]) for r in rows}
+        rows = self.db.select_rows("semantic_memories", columns="source_type")
+        by_type: dict[str, int] = {}
+        for r in rows:
+            st_key = str(r.get("source_type") or "unknown")
+            by_type[st_key] = by_type.get(st_key, 0) + 1
         return {
             "total_memories": sum(by_type.values()),
             "by_type": by_type,
@@ -456,13 +450,9 @@ class EmbeddingService:
             return []
 
         if source_types:
-            placeholders = ",".join("?" for _ in source_types)
-            rows = self.db.fetch_all(
-                f"SELECT * FROM semantic_memories WHERE source_type IN ({placeholders})",
-                tuple(source_types),
-            )
+            rows = self.db.select_rows("semantic_memories", in_filters={"source_type": source_types})
         else:
-            rows = self.db.fetch_all("SELECT * FROM semantic_memories")
+            rows = self.db.select_rows("semantic_memories")
 
         if not rows:
             return []

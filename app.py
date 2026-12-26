@@ -15,6 +15,7 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
+from app.auth_ui import ensure_authenticated_session, render_auth_gate  # noqa: E402
 from app.navigation import render_sidebar  # noqa: E402
 from app.state import init_session_state  # noqa: E402
 from app.ui import (  # noqa: E402
@@ -32,6 +33,12 @@ from app.ui import (  # noqa: E402
 def main() -> None:
     inject_styles()
     init_session_state()
+
+    session = ensure_authenticated_session()
+    if session is None:
+        render_auth_gate()
+        return
+
     page = render_sidebar()
 
     routes = {

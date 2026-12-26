@@ -8,6 +8,7 @@ from typing import Any, Optional
 import streamlit as st
 
 from database.db import get_db
+from services.auth_service import AuthSession
 
 NAV_PAGES: list[str] = [
     "Overview",
@@ -19,13 +20,114 @@ NAV_PAGES: list[str] = [
     "Settings",
 ]
 
+USER_SCOPED_STATE_KEYS: tuple[str, ...] = (
+    "task_input_draft",
+    "task_context_draft",
+    "last_analysis",
+    "last_blocker_report",
+    "last_voice_result",
+    "last_voice_audio_hash",
+    "voice_transcript_draft",
+    "voice_mode",
+    "voice_language",
+    "tts_audio_clips",
+    "tts_preview_clip",
+    "translation_cache",
+    "task_input_translation",
+    "active_doc_job",
+    "last_doc_extraction",
+    "last_doc_brief",
+    "doc_task_prompt_draft",
+    "doc_source_reference",
+    "last_prism_triage",
+    "last_prism_plan_score",
+    "action_prefill_tool",
+    "action_prefill_topic",
+    "pending_proposal",
+    "last_approved_action",
+    "agent_plan",
+    "active_contract_id",
+    "active_contract",
+    "staged_step_preview",
+    "ov_task_input_draft",
+    "active_sprint",
+    "sprint_prefill_task",
+    "sprint_prefill_blocker",
+    "sprint_prefill_hint",
+    "sprint_prefill_analysis_id",
+    "draft_sprint_plan",
+    "last_sprint_summary",
+    "cached_ai_insights",
+    "default_sprint_minutes",
+)
+
+_DYNAMIC_WIDGET_PREFIXES: tuple[str, ...] = (
+    "ag_",
+    "ov_",
+    "ac_",
+    "sp_",
+    "sb_",
+    "ta_",
+    "his_",
+    "ins_",
+    "set_",
+    "voice_",
+    "doc_",
+)
+
+
+def _read_default_sprint_minutes() -> int:
+    fallback = int(os.getenv("DEFAULT_SPRINT_MINUTES", "15") or 15)
+    db = get_db()
+    if db.user_id:
+        try:
+            saved = db.get_setting("default_sprint_minutes")
+            if saved is not None:
+                fallback = int(saved)
+        except (PermissionError, ValueError, TypeError):
+            pass
+    return max(5, min(60, fallback))
+
+
+def reset_user_session_state(*, preserve_auth: bool = True) -> None:
+    """Wipe all user-owned state and dynamic widget keys on sign-out or account switch."""
+    for key in USER_SCOPED_STATE_KEYS:
+        st.session_state.pop(key, None)
+    for k in list(st.session_state.keys()):
+        if isinstance(k, str) and k.startswith(_DYNAMIC_WIDGET_PREFIXES):
+            st.session_state.pop(k, None)
+    st.session_state["current_page"] = "Overview"
+    st.session_state["pending_nav_page"] = None
+    st.session_state["sidebar_nav_radio"] = "Overview"
+    if not preserve_auth:
+        st.session_state["auth_session"] = None
+        st.session_state["auth_user_id"] = None
+
+
+def set_authenticated_session(session: AuthSession) -> None:
+    """Activate an authenticated user session and clear previous account data if user changed."""
+    prev_uid = st.session_state.get("auth_user_id")
+    if prev_uid != session.user_id:
+        reset_user_session_state(preserve_auth=False)
+    st.session_state["auth_session"] = session.model_dump()
+    st.session_state["auth_user_id"] = session.user_id
+    st.session_state["auth_notice"] = ""
+    init_session_state()
+
+
+def sign_out_session() -> None:
+    """Clear active auth session and all cached user workspace state."""
+    reset_user_session_state(preserve_auth=False)
+
 
 def init_session_state() -> None:
     """Initialize all persistent session_state keys once without clobbering active state."""
-    db = get_db()
-    default_minutes = int(db.get_setting("default_sprint_minutes") or os.getenv("DEFAULT_SPRINT_MINUTES", "15") or 15)
+    default_minutes = _read_default_sprint_minutes()
 
     defaults: dict[str, Any] = {
+        "auth_session": None,
+        "auth_user_id": None,
+        "auth_notice": "",
         "current_page": "Overview",
         "pending_nav_page": None,
         # Feature 1 & 2 state

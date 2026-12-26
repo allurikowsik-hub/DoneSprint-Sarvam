@@ -59,9 +59,9 @@ class InsightsService:
         history = HistoryService(db=self.db)
         stats = history.get_statistics()
 
-        all_sprints = self.db.fetch_all("SELECT * FROM sprints ORDER BY start_time ASC")
+        all_sprints = self.db.select_rows("sprints", order_by="start_time", desc=False)
         sprints = [s for s in all_sprints if s["status"] in ("completed", "partial", "interrupted")]
-        analyses = self.db.fetch_all("SELECT detected_blocker, raw_task FROM task_analyses")
+        analyses = self.db.select_rows("task_analyses", columns="detected_blocker, raw_task")
 
         # ── 1. Completed vs. Abandoned / Unfinished tracking ──
         abandoned_count = 0
@@ -227,8 +227,8 @@ class InsightsService:
         }
 
         # ── 4. Multi-step agent plan execution summary (Milestone 6 memory) ──
-        plans = self.db.fetch_all("SELECT status FROM agent_plans")
-        plan_steps = self.db.fetch_all("SELECT status FROM agent_plan_steps")
+        plans = self.db.select_rows("agent_plans", columns="status")
+        plan_steps = self.db.select_rows("agent_plan_steps", columns="status")
         total_plans = len(plans)
         completed_plans = sum(1 for p in plans if p["status"] == "completed")
         partial_plans = sum(1 for p in plans if p["status"] == "partial")

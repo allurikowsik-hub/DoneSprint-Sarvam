@@ -676,36 +676,34 @@ class TranslationService:
         status: str,
         error_message: Optional[str],
     ) -> int:
-        return self.db.execute(
-            """
-            INSERT INTO translation_logs (
-                model, mode, source_language, detected_language, target_language,
-                feature_context, original_text, translated_text, numerals_format,
-                chunk_count, request_id, latency_ms, status, error_message, created_at
+        return int(
+            self.db.insert_row(
+                "translation_logs",
+                {
+                    "model": model,
+                    "mode": mode,
+                    "source_language": source_language,
+                    "detected_language": detected_language,
+                    "target_language": target_language,
+                    "feature_context": feature_context,
+                    "original_text": original_text,
+                    "translated_text": translated_text,
+                    "numerals_format": numerals_format,
+                    "chunk_count": int(chunk_count),
+                    "request_id": request_id,
+                    "latency_ms": int(latency_ms),
+                    "status": status,
+                    "error_message": (error_message or "")[:500] if error_message else None,
+                    "created_at": utc_now_iso(),
+                },
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                model,
-                mode,
-                source_language,
-                detected_language,
-                target_language,
-                feature_context,
-                original_text,
-                translated_text,
-                numerals_format,
-                int(chunk_count),
-                request_id,
-                int(latency_ms),
-                status,
-                (error_message or "")[:500] if error_message else None,
-                utc_now_iso(),
-            ),
+            or 0
         )
 
     def list_recent_translations(self, limit: int = 10) -> list[dict[str, Any]]:
-        return self.db.fetch_all(
-            "SELECT * FROM translation_logs ORDER BY created_at DESC LIMIT ?",
-            (int(limit),),
+        return self.db.select_rows(
+            "translation_logs",
+            order_by="created_at",
+            desc=True,
+            limit=int(limit),
         )

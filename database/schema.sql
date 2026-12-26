@@ -1,8 +1,9 @@
--- DoneSprint SQLite Schema
+-- DoneSprint SQLite Schema (Multi-User Scoped, 19 Tables)
 PRAGMA foreign_keys = ON;
 
 CREATE TABLE IF NOT EXISTS task_analyses (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL DEFAULT '__legacy_unassigned__',
     raw_task TEXT NOT NULL,
     extra_context TEXT DEFAULT '',
     task_summary TEXT NOT NULL,
@@ -23,6 +24,7 @@ CREATE TABLE IF NOT EXISTS task_analyses (
 
 CREATE TABLE IF NOT EXISTS sprints (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL DEFAULT '__legacy_unassigned__',
     analysis_id INTEGER NULL,
     task_name TEXT NOT NULL,
     sprint_objective TEXT NOT NULL,
@@ -38,14 +40,13 @@ CREATE TABLE IF NOT EXISTS sprints (
     outcome TEXT NULL,
     reflection TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'in_progress',
-    -- status values: in_progress, paused, completed, partial, interrupted
     source TEXT NOT NULL DEFAULT 'ai',
-    -- source values: ai, manual
     FOREIGN KEY (analysis_id) REFERENCES task_analyses(id) ON DELETE SET NULL
 );
 
 CREATE TABLE IF NOT EXISTS sprint_steps (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL DEFAULT '__legacy_unassigned__',
     sprint_id INTEGER NOT NULL,
     step_order INTEGER NOT NULL,
     step_text TEXT NOT NULL,
@@ -56,9 +57,9 @@ CREATE TABLE IF NOT EXISTS sprint_steps (
 
 CREATE TABLE IF NOT EXISTS coach_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL DEFAULT '__legacy_unassigned__',
     sprint_id INTEGER NOT NULL,
     role TEXT NOT NULL,
-    -- role values: user, assistant
     content TEXT NOT NULL,
     time_remaining_sec INTEGER NULL,
     created_at TEXT NOT NULL,
@@ -67,6 +68,7 @@ CREATE TABLE IF NOT EXISTS coach_messages (
 
 CREATE TABLE IF NOT EXISTS generated_actions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL DEFAULT '__legacy_unassigned__',
     action_type TEXT NOT NULL,
     title TEXT NOT NULL,
     explanation TEXT NOT NULL,
@@ -79,6 +81,7 @@ CREATE TABLE IF NOT EXISTS generated_actions (
 
 CREATE TABLE IF NOT EXISTS api_usage_logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL DEFAULT '__legacy_unassigned__',
     feature TEXT NOT NULL,
     model TEXT NOT NULL,
     prompt_tokens INTEGER NOT NULL DEFAULT 0,
@@ -91,14 +94,16 @@ CREATE TABLE IF NOT EXISTS api_usage_logs (
 );
 
 CREATE TABLE IF NOT EXISTS user_settings (
-    key TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL DEFAULT '__legacy_unassigned__',
+    key TEXT NOT NULL,
     value TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, key)
 );
 
--- Milestone 6: Persistent multi-step agent execution memory & approval audit log
 CREATE TABLE IF NOT EXISTS agent_plans (
     plan_id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL DEFAULT '__legacy_unassigned__',
     goal TEXT NOT NULL,
     summary TEXT NOT NULL,
     execution_order_json TEXT NOT NULL DEFAULT '[]',
@@ -109,6 +114,7 @@ CREATE TABLE IF NOT EXISTS agent_plans (
 
 CREATE TABLE IF NOT EXISTS agent_plan_steps (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL DEFAULT '__legacy_unassigned__',
     plan_id TEXT NOT NULL,
     step_id TEXT NOT NULL,
     step_order INTEGER NOT NULL,
@@ -134,18 +140,18 @@ CREATE TABLE IF NOT EXISTS agent_plan_steps (
 
 CREATE TABLE IF NOT EXISTS agent_approvals (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL DEFAULT '__legacy_unassigned__',
     plan_id TEXT NOT NULL,
     step_id TEXT NOT NULL,
     decision TEXT NOT NULL,
-    -- decision values: approved, rejected, approved_all, cancelled
     reason TEXT NOT NULL DEFAULT '',
     decided_at TEXT NOT NULL,
     FOREIGN KEY (plan_id) REFERENCES agent_plans(plan_id) ON DELETE CASCADE
 );
 
--- Milestone 8: Structured execution logs, retries, failures, and duplicate guards
 CREATE TABLE IF NOT EXISTS agent_execution_logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL DEFAULT '__legacy_unassigned__',
     plan_id TEXT NOT NULL,
     step_id TEXT NULL,
     event_type TEXT NOT NULL,
@@ -157,11 +163,10 @@ CREATE TABLE IF NOT EXISTS agent_execution_logs (
     FOREIGN KEY (plan_id) REFERENCES agent_plans(plan_id) ON DELETE CASCADE
 );
 
--- Milestone 10: Voice interaction metadata log (no raw binary audio stored in SQLite)
 CREATE TABLE IF NOT EXISTS voice_interactions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL DEFAULT '__legacy_unassigned__',
     direction TEXT NOT NULL,
-    -- direction values: stt, tts
     model TEXT NOT NULL,
     mode TEXT NULL,
     language_code TEXT NULL,
@@ -177,9 +182,9 @@ CREATE TABLE IF NOT EXISTS voice_interactions (
     created_at TEXT NOT NULL
 );
 
--- Milestone 12: Multilingual translation audit log (Mayura & Sarvam Translate)
 CREATE TABLE IF NOT EXISTS translation_logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL DEFAULT '__legacy_unassigned__',
     model TEXT NOT NULL,
     mode TEXT NOT NULL DEFAULT 'formal',
     source_language TEXT NOT NULL,
@@ -197,22 +202,20 @@ CREATE TABLE IF NOT EXISTS translation_logs (
     created_at TEXT NOT NULL
 );
 
--- Milestone 13: Sarvam Vision Document AI uploads & extractions (references only, no blobs)
 CREATE TABLE IF NOT EXISTS document_uploads (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL DEFAULT '__legacy_unassigned__',
     filename TEXT NOT NULL,
     safe_stored_path TEXT NOT NULL,
     mime_type TEXT NOT NULL,
     file_size_bytes INTEGER NOT NULL DEFAULT 0,
     sha256_hash TEXT NOT NULL,
     operation TEXT NOT NULL,
-    -- operation values: parse, extract
     language_code TEXT NOT NULL DEFAULT 'en-IN',
     content_type TEXT NOT NULL DEFAULT 'printed',
     model TEXT NOT NULL DEFAULT 'sarvam-vision-v1',
     job_id TEXT NULL,
     status TEXT NOT NULL DEFAULT 'uploaded',
-    -- status values: uploaded, pending, processing, completed, partially_completed, failed, rejected, timed_out
     progress REAL NULL,
     error_message TEXT NULL,
     created_at TEXT NOT NULL,
@@ -221,10 +224,10 @@ CREATE TABLE IF NOT EXISTS document_uploads (
 
 CREATE TABLE IF NOT EXISTS document_extractions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL DEFAULT '__legacy_unassigned__',
     upload_id INTEGER NOT NULL,
     job_id TEXT NOT NULL,
     extraction_type TEXT NOT NULL,
-    -- extraction_type values: parse, extract
     output_format TEXT NOT NULL,
     extracted_text TEXT NOT NULL DEFAULT '',
     structured_json TEXT NOT NULL DEFAULT '{}',
@@ -239,11 +242,10 @@ CREATE TABLE IF NOT EXISTS document_extractions (
     FOREIGN KEY (upload_id) REFERENCES document_uploads(id) ON DELETE CASCADE
 );
 
--- Milestone 14: Semantic long-term memory vectors (EmbeddingGemma 2, 768-dim)
 CREATE TABLE IF NOT EXISTS semantic_memories (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL DEFAULT '__legacy_unassigned__',
     source_type TEXT NOT NULL,
-    -- source_type values: task_analysis, sprint, agent_plan
     source_id TEXT NOT NULL,
     title TEXT NOT NULL DEFAULT '',
     content_text TEXT NOT NULL,
@@ -254,15 +256,14 @@ CREATE TABLE IF NOT EXISTS semantic_memories (
     metadata_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    UNIQUE(source_type, source_id)
+    UNIQUE(user_id, source_type, source_id)
 );
 
--- Milestone 15: Sarvam Prism typed Decisions API audit log
 CREATE TABLE IF NOT EXISTS ai_decision_logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL DEFAULT '__legacy_unassigned__',
     model TEXT NOT NULL DEFAULT 'sarvam-prism',
     decision_type TEXT NOT NULL,
-    -- decision_type values: task_routing, plan_quality, outcome_classification
     input_summary TEXT NOT NULL,
     answers_json TEXT NOT NULL DEFAULT '{}',
     top_probability REAL NULL,
@@ -274,27 +275,9 @@ CREATE TABLE IF NOT EXISTS ai_decision_logs (
     created_at TEXT NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_sprints_start_time ON sprints(start_time DESC);
-CREATE INDEX IF NOT EXISTS idx_sprints_status ON sprints(status);
-CREATE INDEX IF NOT EXISTS idx_sprints_blocker ON sprints(detected_blocker);
-CREATE INDEX IF NOT EXISTS idx_sprint_steps_sprint ON sprint_steps(sprint_id);
-CREATE INDEX IF NOT EXISTS idx_coach_messages_sprint ON coach_messages(sprint_id);
-CREATE INDEX IF NOT EXISTS idx_api_usage_created ON api_usage_logs(created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_agent_plans_created ON agent_plans(created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_agent_plan_steps_plan ON agent_plan_steps(plan_id, step_order);
-CREATE INDEX IF NOT EXISTS idx_agent_approvals_plan ON agent_approvals(plan_id, decided_at DESC);
-CREATE INDEX IF NOT EXISTS idx_agent_exec_logs_plan ON agent_execution_logs(plan_id, id ASC);
-CREATE INDEX IF NOT EXISTS idx_voice_interactions_created ON voice_interactions(created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_translation_logs_created ON translation_logs(created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_doc_uploads_created ON document_uploads(created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_doc_uploads_job ON document_uploads(job_id);
-CREATE INDEX IF NOT EXISTS idx_doc_extractions_upload ON document_extractions(upload_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_semantic_memories_type ON semantic_memories(source_type, updated_at DESC);
-CREATE INDEX IF NOT EXISTS idx_ai_decision_logs_created ON ai_decision_logs(created_at DESC);
-
--- Milestone B: Unified Task Outcome Contracts & Actionable Checklist Items
 CREATE TABLE IF NOT EXISTS task_contracts (
     contract_id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL DEFAULT '__legacy_unassigned__',
     task_title TEXT NOT NULL,
     original_instruction TEXT NOT NULL,
     desired_outcome TEXT NOT NULL,
@@ -325,6 +308,7 @@ CREATE TABLE IF NOT EXISTS task_contracts (
 
 CREATE TABLE IF NOT EXISTS task_checklist_items (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL DEFAULT '__legacy_unassigned__',
     contract_id TEXT NOT NULL,
     item_id TEXT NOT NULL,
     item_order INTEGER NOT NULL DEFAULT 0,
@@ -338,7 +322,23 @@ CREATE TABLE IF NOT EXISTS task_checklist_items (
     FOREIGN KEY (contract_id) REFERENCES task_contracts(contract_id) ON DELETE CASCADE
 );
 
-CREATE INDEX IF NOT EXISTS idx_task_contracts_updated ON task_contracts(updated_at DESC);
-CREATE INDEX IF NOT EXISTS idx_task_contracts_status ON task_contracts(execution_status);
-CREATE INDEX IF NOT EXISTS idx_task_checklist_contract ON task_checklist_items(contract_id, item_order);
-
+CREATE INDEX IF NOT EXISTS idx_task_analyses_user ON task_analyses(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sprints_user_start ON sprints(user_id, start_time DESC);
+CREATE INDEX IF NOT EXISTS idx_sprints_user_status ON sprints(user_id, status);
+CREATE INDEX IF NOT EXISTS idx_sprint_steps_user_sprint ON sprint_steps(user_id, sprint_id, step_order);
+CREATE INDEX IF NOT EXISTS idx_coach_messages_user_sprint ON coach_messages(user_id, sprint_id, id);
+CREATE INDEX IF NOT EXISTS idx_generated_actions_user ON generated_actions(user_id, approved_at DESC);
+CREATE INDEX IF NOT EXISTS idx_api_usage_user ON api_usage_logs(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_plans_user ON agent_plans(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_plan_steps_user_plan ON agent_plan_steps(user_id, plan_id, step_order);
+CREATE INDEX IF NOT EXISTS idx_agent_approvals_user_plan ON agent_approvals(user_id, plan_id, decided_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_exec_logs_user_plan ON agent_execution_logs(user_id, plan_id, id ASC);
+CREATE INDEX IF NOT EXISTS idx_voice_interactions_user ON voice_interactions(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_translation_logs_user ON translation_logs(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_doc_uploads_user ON document_uploads(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_doc_uploads_job ON document_uploads(user_id, job_id);
+CREATE INDEX IF NOT EXISTS idx_doc_extractions_upload ON document_extractions(user_id, upload_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_semantic_memories_type ON semantic_memories(user_id, source_type, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ai_decision_logs_created ON ai_decision_logs(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_task_contracts_updated ON task_contracts(user_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_task_checklist_contract ON task_checklist_items(user_id, contract_id, item_order);

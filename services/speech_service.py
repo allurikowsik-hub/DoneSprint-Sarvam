@@ -388,34 +388,34 @@ class SpeechService:
         status: str,
         error_message: Optional[str],
     ) -> int:
-        return self.db.execute(
-            """
-            INSERT INTO voice_interactions (
-                direction, model, mode, language_code, language_probability,
-                transcript, audio_filename, audio_duration_sec, file_size_bytes,
-                request_id, latency_ms, status, error_message, created_at
+        return int(
+            self.db.insert_row(
+                "voice_interactions",
+                {
+                    "direction": "stt",
+                    "model": model,
+                    "mode": mode,
+                    "language_code": language_code,
+                    "language_probability": language_probability,
+                    "transcript": transcript,
+                    "audio_filename": audio_filename,
+                    "audio_duration_sec": audio_duration_sec,
+                    "file_size_bytes": int(file_size_bytes),
+                    "request_id": request_id,
+                    "latency_ms": int(latency_ms),
+                    "status": status,
+                    "error_message": (error_message or "")[:500] if error_message else None,
+                    "created_at": utc_now_iso(),
+                },
             )
-            VALUES ('stt', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                model,
-                mode,
-                language_code,
-                language_probability,
-                transcript,
-                audio_filename,
-                audio_duration_sec,
-                int(file_size_bytes),
-                request_id,
-                int(latency_ms),
-                status,
-                (error_message or "")[:500] if error_message else None,
-                utc_now_iso(),
-            ),
+            or 0
         )
 
     def list_recent_transcriptions(self, limit: int = 10) -> list[dict[str, Any]]:
-        return self.db.fetch_all(
-            "SELECT * FROM voice_interactions WHERE direction = 'stt' ORDER BY created_at DESC LIMIT ?",
-            (int(limit),),
+        return self.db.select_rows(
+            "voice_interactions",
+            filters={"direction": "stt"},
+            order_by="created_at",
+            desc=True,
+            limit=int(limit),
         )

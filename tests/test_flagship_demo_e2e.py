@@ -10,6 +10,7 @@ plus failure, missing-artifact, rejection, and rerun-idempotency edge cases.
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -179,7 +180,8 @@ def test_flagship_interview_demo_end_to_end(tmp_path):
     # 5. Approve & verify step_1
     plan = orch.approve_staged_output(plan, "step_1", prop1, user_approved=True)
     contract = orch.sync_contract_with_plan(contract, plan)
-    assert (gen_dir / "python_backend_interview_package.md").is_file()
+    s1 = next(s for s in plan.steps if s.step_id == "step_1")
+    assert s1.saved_path is not None and Path(s1.saved_path).is_file()
     assert contract.execution_status == "partially_completed"
 
     # 6. Approve & execute step_2 (exports BOTH .md AND .ics!)
@@ -187,8 +189,9 @@ def test_flagship_interview_demo_end_to_end(tmp_path):
     plan = orch.execute_approved_steps(plan)
     contract = orch.sync_contract_with_plan(contract, plan)
     assert plan.status == "completed"
-    assert (gen_dir / "python_interview_schedule.md").is_file()
-    assert (gen_dir / "python_interview_schedule.ics").is_file()
+    s2 = next(s for s in plan.steps if s.step_id == "step_2")
+    assert s2.saved_path is not None and Path(s2.saved_path).is_file()
+    assert Path(s2.saved_path).with_suffix(".ics").is_file()
 
     # Re-running execute_approved_steps (e.g. Streamlit rerun) is a safe idempotent no-op
     plan_rerun = orch.execute_approved_steps(plan)

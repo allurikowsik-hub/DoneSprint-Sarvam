@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 import pytest
 
@@ -64,10 +65,13 @@ def test_all_three_actions_require_approval_and_save_safely(tmp_path):
     with pytest.raises(ActionEngineError):
         engine.approve_and_save(p1, user_approved=False)
 
-    # Approved save succeeds inside generated/
+    # Approved save succeeds inside user-scoped generated/ directory
     saved = engine.approve_and_save(p1, user_approved=True)
     assert saved.approved is True
-    assert (gen_dir / "python_interview.md").is_file()
+    assert saved.saved_path is not None
+    saved_file = Path(saved.saved_path)
+    assert saved_file.is_file()
+    assert gen_dir.resolve() in saved_file.parents
 
     # Duplicate filename auto-suffixes instead of silently overwriting
     saved2 = engine.approve_and_save(p1, user_approved=True)
@@ -109,7 +113,7 @@ def test_all_three_actions_require_approval_and_save_safely(tmp_path):
 
     # Delete removes DB row & file
     assert engine.delete_saved_action(saved.record_id) is True
-    assert not (gen_dir / "python_interview.md").exists()
+    assert not saved_file.exists()
 
 
 def test_recommend_action_heuristic():

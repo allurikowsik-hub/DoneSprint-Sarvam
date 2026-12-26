@@ -353,3 +353,55 @@ def test_supabase_config_never_reads_service_role_key(monkeypatch, tmp_path: Pat
     url, key = resolve_supabase_config()
     assert url == "https://example.supabase.co"
     assert key == ""
+
+
+def test_supabase_storage_missing_object_returns_none():
+    """Supabase Storage HTTP 400 'Object not found' and 404 must return None instead of crashing UI."""
+    import httpx
+    from database.supabase_backend import SupabaseBackendError, SupabasePostgRESTBackend
+
+    def make_client(status_code: int, payload: dict) -> httpx.Client:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(status_code, json=payload, request=request)
+
+        return httpx.Client(transport=httpx.MockTransport(handler))
+
+    # Supabase Storage commonly returns HTTP 400 with statusCode='404' & 'Object not found'
+    sb_400 = SupabasePostgRESTBackend(
+        supabase_url="https://example.supabase.co",
+        publishable_key="sb_publishable_test",
+        user_id="user-alpha-111",
+        access_token="jwt-token",
+        http_client=make_client(400, {"statusCode": "404", "error": "not_found", "message": "Object not found"}),
+    )
+    assert sb_400.download_storage_bytes("generated/nonexistent.ics") is None
+
+    sb_404 = SupabasePostgRESTBackend(
+        supabase_url="https://example.supabase.co",
+        publishable_key="sb_publishable_test",
+        user_id="user-alpha-111",
+        access_token="jwt-token",
+        http_client=make_client(404, {"message": "Not found"}),
+    )
+    assert sb_404.download_storage_bytes("generated/nonexistent.ics") is None
+
+    sb_403 = SupabasePostgRESTBackend(
+        supabase_url="https://example.supabase.co",
+        publishable_key="sb_publishable_test",
+        user_id="user-alpha-111",
+        access_token="jwt-token",
+        http_client=make_client(403, {"message": "Forbidden"}),
+    )
+    with pytest.raises(PermissionError):
+        sb_403.download_storage_bytes("generated/secret.md")
+
+    sb_500 = SupabasePostgRESTBackend(
+        supabase_url="https://example.supabase.co",
+        publishable_key="sb_publishable_test",
+        user_id="user-alpha-111",
+        access_token="jwt-token",
+        http_client=make_client(500, {"message": "Internal error"}),
+    )
+    with pytest.raises(SupabaseBackendError):
+        sb_500.download_storage_bytes("generated/broken.md")
+

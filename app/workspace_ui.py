@@ -70,6 +70,7 @@ def render_artifact_downloads(
     if not saved_path and not filename:
         return
 
+    from database.supabase_backend import SupabaseBackendError
     from services.action_engine import ActionEngineService
 
     engine = ActionEngineService()
@@ -77,6 +78,10 @@ def render_artifact_downloads(
         md_loaded = engine.read_user_artifact_bytes(filename=filename, saved_path=saved_path)
     except PermissionError:
         st.warning("Sign in to download generated deliverables.")
+        return
+    except SupabaseBackendError as exc:
+        fallback_label = filename or (Path(saved_path).name if saved_path else "deliverable.md")
+        st.caption(f"⚠️ Could not fetch `{fallback_label}` from storage: {exc}")
         return
 
     if md_loaded is None:
@@ -94,7 +99,7 @@ def render_artifact_downloads(
             ics_loaded = engine.read_user_artifact_bytes(filename=ics_name)
             if ics_loaded is not None:
                 ics_bytes, ics_name = ics_loaded
-        except PermissionError:
+        except (PermissionError, SupabaseBackendError, OSError):
             ics_bytes = None
 
     if show_preview:

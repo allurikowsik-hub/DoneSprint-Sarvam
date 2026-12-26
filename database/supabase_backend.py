@@ -295,7 +295,7 @@ class SupabasePostgRESTBackend:
         self._raise_for_status(resp, f"storage upload {obj_path}")
         return obj_path
 
-    def download_storage_bytes(self, relative_key: str) -> bytes:
+    def download_storage_bytes(self, relative_key: str) -> Optional[bytes]:
         bucket = _sanitize_bucket_name()
         obj_path = self._storage_object_path(relative_key)
         hdrs = {
@@ -307,6 +307,22 @@ class SupabasePostgRESTBackend:
             f"{self.url}/storage/v1/object/authenticated/{bucket}/{obj_path}",
             headers=hdrs,
         )
+        if resp.status_code == 404:
+            return None
+        if resp.status_code == 400:
+            payload: Any = {}
+            try:
+                payload = resp.json()
+            except Exception:
+                payload = {}
+            status_code = str(payload.get("statusCode", "")) if isinstance(payload, dict) else ""
+            err_text = (
+                f"{status_code} {payload.get('error', '')} {payload.get('message', '')} {resp.text or ''}"
+                if isinstance(payload, dict)
+                else (resp.text or "")
+            ).lower()
+            if status_code == "404" or "not found" in err_text or "not_found" in err_text:
+                return None
         self._raise_for_status(resp, f"storage download {obj_path}")
         return resp.content
 

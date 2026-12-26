@@ -61,6 +61,11 @@ def init_session_state() -> None:
         "last_approved_action": None,   # ActionProposal dict just saved
         # Milestone 5: Multi-step agent orchestration state
         "agent_plan": None,             # AgentPlan dict awaiting approval / executing / verified
+        # Milestone B/E: Unified Task Outcome Contract & Execution Workspace state
+        "active_contract_id": None,
+        "active_contract": None,        # TaskOutcomeContract dict
+        "staged_step_preview": None,    # {"plan_id", "step_id", "proposal": ActionProposal dict}
+        "ov_task_input_draft": "",
         # Feature 4 & 5 live sprint state
         "active_sprint": None,          # dict storing sprint metadata, timer epochs, steps, chat
         "sprint_prefill_task": "",

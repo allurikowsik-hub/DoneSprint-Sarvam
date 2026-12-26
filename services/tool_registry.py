@@ -328,11 +328,122 @@ def verify_document_action_guide(file_path: Path, content: str, args: dict[str, 
     )
 
 
+def verify_document_creator(file_path: Path, content: str, args: dict[str, Any]) -> VerificationResult:
+    """Verify general structured document deliverable exists, has real sections/bullets, and matches title."""
+    checks = _check_base_file(file_path, content, min_chars=100)
+    has_structure = bool(re.search(r"(^\s*[-*]\s+|^\s*\d+[.)]\s+|\|.*\|)", content, flags=re.MULTILINE))
+    checks.append(
+        VerificationCheck(
+            name="structured_content",
+            passed=has_structure,
+            detail="Contains structured bullets, numbered items, or tables" if has_structure else "Missing structured lists/tables",
+        )
+    )
+    kws = _extract_keywords(str(args.get("title") or args.get("objective") or ""))
+    if kws:
+        low = content.lower()
+        matched = [kw for kw in kws if kw in low]
+        checks.append(
+            VerificationCheck(
+                name="title_alignment",
+                passed=len(matched) >= 1,
+                detail=f"Matches document terms ({', '.join(matched)})" if matched else f"Missing title terms ({', '.join(kws)})",
+            )
+        )
+    verified = all(c.passed for c in checks)
+    passed_count = sum(1 for c in checks if c.passed)
+    return VerificationResult(
+        verified=verified,
+        checks=checks,
+        summary=f"{passed_count}/{len(checks)} verification checks passed"
+        + (" — document verified." if verified else " — output incomplete."),
+    )
+
+
+def verify_interview_package(file_path: Path, content: str, args: dict[str, Any]) -> VerificationResult:
+    """Strict multi-section verifier for the flagship Interview Preparation Package."""
+    checks = _check_base_file(file_path, content, min_chars=240)
+    low = content.lower()
+
+    has_tech = bool(re.search(r"(technical|coding|system|sql|python|architecture|concept)", low))
+    has_hr = bool(re.search(r"(\bhr\b|behavioral|star\b|conflict|strength|weakness|tell me about)", low))
+    has_sched = bool(re.search(r"(schedule|timeline|hour|time[\s-]box|block|\|\s*time)", low))
+    has_guidance = bool(re.search(r"(answer|guidance|covers|hint|strong|drill|practice)", low))
+    q_count = content.count("?")
+    min_q = max(3, min(4, int(args.get("question_count") or 6)))
+
+    checks.extend(
+        [
+            VerificationCheck(name="has_technical_section", passed=has_tech, detail="Includes technical interview content" if has_tech else "Missing technical interview section"),
+            VerificationCheck(name="has_hr_behavioral_section", passed=has_hr, detail="Includes HR/behavioral interview content" if has_hr else "Missing HR/behavioral section"),
+            VerificationCheck(name="has_prep_schedule", passed=has_sched, detail="Includes time-boxed preparation schedule" if has_sched else "Missing preparation schedule"),
+            VerificationCheck(name="has_answer_guidance", passed=has_guidance, detail="Includes answer guidance/practice drill" if has_guidance else "Missing answer guidance"),
+            VerificationCheck(name="contains_questions", passed=q_count >= min_q, detail=f"Detected {q_count} question(s) (min {min_q})" if q_count >= min_q else f"Too few questions ({q_count}/{min_q})"),
+        ]
+    )
+
+    role_kws = _extract_keywords(str(args.get("target_role") or ""))
+    if role_kws:
+        matched = [kw for kw in role_kws if kw in low]
+        checks.append(
+            VerificationCheck(
+                name="role_alignment",
+                passed=len(matched) >= 1,
+                detail=f"Aligned to target role ({', '.join(matched)})" if matched else f"Missing role keywords ({', '.join(role_kws)})",
+            )
+        )
+
+    verified = all(c.passed for c in checks)
+    passed_count = sum(1 for c in checks if c.passed)
+    return VerificationResult(
+        verified=verified,
+        checks=checks,
+        summary=f"{passed_count}/{len(checks)} verification checks passed"
+        + (" — interview package verified." if verified else " — package incomplete."),
+    )
+
+
+def verify_schedule_plan(file_path: Path, content: str, args: dict[str, Any]) -> VerificationResult:
+    """Verify time-blocked schedule Markdown AND its exported RFC-5545 .ics file (when requested)."""
+    checks = _check_base_file(file_path, content, min_chars=120)
+    has_times = bool(re.search(r"(\d{1,2}:\d{2}|day\s*\d+|block\s*\d+|time\s*slot)", content, flags=re.IGNORECASE))
+    checks.append(
+        VerificationCheck(
+            name="contains_time_blocks",
+            passed=has_times,
+            detail="Includes concrete time blocks or day slots" if has_times else "Missing time blocks or day slots",
+        )
+    )
+
+    if args.get("export_ics", True):
+        ics_path = file_path.with_suffix(".ics")
+        ics_ok = False
+        ics_detail = f"Missing companion calendar file: {ics_path.name}"
+        if ics_path.is_file():
+            txt = ics_path.read_text(encoding="utf-8", errors="replace")
+            ev_count = txt.count("BEGIN:VEVENT")
+            ics_ok = "BEGIN:VCALENDAR" in txt and "END:VCALENDAR" in txt and ev_count >= 1 and "DTSTART:" in txt
+            ics_detail = f"Exported valid .ics ({ev_count} event(s))" if ics_ok else "Invalid .ics structure"
+        checks.append(VerificationCheck(name="ics_calendar_verified", passed=ics_ok, detail=ics_detail))
+
+    verified = all(c.passed for c in checks)
+    passed_count = sum(1 for c in checks if c.passed)
+    return VerificationResult(
+        verified=verified,
+        checks=checks,
+        summary=f"{passed_count}/{len(checks)} verification checks passed"
+        + (" — schedule & calendar verified." if verified else " — output incomplete."),
+    )
+
+
 VERIFIER_MAP: dict[str, VerifierFn] = {
     "generate_interview_questions": verify_interview_questions,
     "create_project_readme": verify_project_readme,
     "create_study_plan": verify_study_plan,
     "create_action_guide": verify_document_action_guide,
+    "create_document": verify_document_creator,
+    "build_interview_package": verify_interview_package,
+    "create_schedule_plan": verify_schedule_plan,
 }
 
 

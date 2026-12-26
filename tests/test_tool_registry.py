@@ -7,7 +7,7 @@ import pytest
 from services.tool_registry import ToolRegistryError, get_tool_registry
 
 
-def test_default_registry_contains_all_four_tools():
+def test_default_registry_contains_all_seven_tools():
     reg = get_tool_registry()
     names = {t.name for t in reg.list_tools()}
     assert names == {
@@ -15,6 +15,9 @@ def test_default_registry_contains_all_four_tools():
         "create_project_readme",
         "create_study_plan",
         "create_action_guide",
+        "create_document",
+        "build_interview_package",
+        "create_schedule_plan",
     }
     for t in reg.list_tools():
         assert t.side_effect is True
@@ -44,16 +47,34 @@ def test_registry_validates_pydantic_args():
     )
     assert guide_clean["document_type"] == "General Document"
 
+    pkg_clean = reg.validate_args(
+        "build_interview_package",
+        {"target_role": "Backend Engineer", "hours_until_interview": 16},
+    )
+    assert pkg_clean["experience_level"] == "Intermediate"
+
+    sched_clean = reg.validate_args(
+        "create_schedule_plan",
+        {"goal_title": "Exam Prep", "tasks_to_schedule": "Review SQL\nPractice Joins"},
+    )
+    assert sched_clean["export_ics"] is True
+
     with pytest.raises(ToolRegistryError):
         reg.validate_args("generate_interview_questions", {"role_or_topic": "x", "question_count": 999})
 
 
 def test_describe_for_llm_includes_tools_and_schemas():
     text = get_tool_registry().describe_for_llm()
-    assert "generate_interview_questions" in text
-    assert "create_project_readme" in text
-    assert "create_study_plan" in text
-    assert "create_action_guide" in text
+    for name in (
+        "generate_interview_questions",
+        "create_project_readme",
+        "create_study_plan",
+        "create_action_guide",
+        "create_document",
+        "build_interview_package",
+        "create_schedule_plan",
+    ):
+        assert name in text
     assert "requires user approval: True" in text
 
 

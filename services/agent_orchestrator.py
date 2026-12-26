@@ -31,6 +31,14 @@ from pydantic import BaseModel, Field
 from database.db import utc_now_iso
 from services.action_engine import ActionEngineError, ActionEngineService
 from services.history_service import HistoryService
+from services.models import (
+    ActionProposal,
+    ChecklistItem,
+    ContractStatus,
+    ExecutionActionRecord,
+    TaskAnalysisResult,
+    TaskOutcomeContract,
+)
 from services.sarvam_client import SarvamClientService, SarvamConfigError, get_sarvam_client, load_prompt
 from services.tool_registry import (
     ToolRegistry,
@@ -684,3 +692,537 @@ class AgentOrchestratorService:
         if persist:
             self.history.save_agent_plan(updated)
         return updated
+
+    # ─────────────────────────────────────────────────────────────────────
+    # Milestone B: Unified Task Outcome Contract & Content-Level Approval
+    # ─────────────────────────────────────────────────────────────────────
+
+    def stage_step_preview(
+        self,
+        plan: AgentPlan,
+        step_id: str,
+    ) -> ActionProposal:
+        """Draft a step's exact deliverable WITHOUT saving to disk so the user can review content first."""
+        step = next((s for s in plan.steps if s.step_id == step_id), None)
+        if step is None:
+            raise OrchestrationError(f"Unknown step '{step_id}'.")
+        if step.status not in ("proposed", "approved"):
+            raise OrchestrationError(f"Step '{step_id}' is in status '{step.status}' and cannot be staged for preview.")
+
+        step_map = {s.step_id: s for s in plan.steps}
+        blocked = [dep for dep in step.depends_on if step_map[dep].status in ("failed", "rejected", "skipped")]
+        if blocked:
+            raise OrchestrationError(f"Cannot stage '{step_id}': upstream step(s) failed/skipped: {', '.join(blocked)}.")
+
+        enriched_args = self._enrich_args_with_upstream_context(step, step_map)
+        validated_args = self.registry.validate_args(step.tool_name, enriched_args)
+        proposal = self.action_engine.propose_action(step.tool_name, validated_args)
+        self._safe_log(
+            plan.plan_id,
+            "step_preview_staged",
+            "ready_for_approval",
+            f"Staged draft preview '{proposal.filename}' for user review (not written to disk yet).",
+            step_id=step_id,
+            metadata={"filename": proposal.filename},
+        )
+        return proposal
+
+    def approve_staged_output(
+        self,
+        plan: AgentPlan,
+        step_id: str,
+        proposal: ActionProposal,
+        *,
+        user_approved: bool,
+        edited_markdown: Optional[str] = None,
+        persist: bool = True,
+    ) -> AgentPlan:
+        """Persist and verify a staged step deliverable ONLY after explicit content-level user approval."""
+        if not user_approved:
+            raise OrchestrationError("Explicit user approval is required before saving the staged output.")
+
+        step_map = {s.step_id: s.model_copy() for s in plan.steps}
+        step = step_map.get(step_id)
+        if step is None:
+            raise OrchestrationError(f"Unknown step '{step_id}'.")
+        if proposal.action_type != step.tool_name:
+            raise OrchestrationError(
+                f"Staged proposal tool '{proposal.action_type}' does not match step '{step_id}' tool '{step.tool_name}'."
+            )
+
+        now = utc_now_iso()
+        saved = self.action_engine.approve_and_save(
+            proposal,
+            user_approved=True,
+            edited_markdown=edited_markdown,
+        )
+        file_path = Path(saved.saved_path) if saved.saved_path else Path("")
+        verification = self.registry.verify_output(
+            step.tool_name,
+            file_path,
+            saved.content_markdown,
+            proposal.input_payload,
+        )
+
+        if verification.verified:
+            new_status: StepStatus = "verified"
+            err_msg: Optional[str] = None
+        else:
+            failed_checks = [c.name for c in verification.checks if not c.passed]
+            new_status = "failed"
+            err_msg = f"Output verification failed: {', '.join(failed_checks)}."
+
+        step_map[step_id] = step.model_copy(
+            update={
+                "status": new_status,
+                "filename": saved.filename,
+                "saved_path": saved.saved_path,
+                "output_title": saved.title,
+                "output_summary": saved.explanation,
+                "record_id": saved.record_id,
+                "verification": verification,
+                "error": err_msg,
+                "started_at": step.started_at or now,
+                "finished_at": utc_now_iso(),
+            }
+        )
+        ordered = [step_map[s.step_id] for s in plan.steps]
+        updated = plan.model_copy(update={"steps": ordered, "status": compute_plan_status(ordered)})
+        if persist:
+            self.history.save_agent_plan(updated)
+            self.history.record_approval(updated.plan_id, step_id, "approved", reason="Content-level output approval")
+            self._safe_log(
+                updated.plan_id,
+                "step_verified" if new_status == "verified" else "step_failed",
+                new_status,
+                verification.summary if new_status == "verified" else (err_msg or "Verification failed"),
+                step_id=step_id,
+                metadata={"filename": saved.filename, "content_approved": True},
+            )
+        return updated
+
+    def build_outcome_contract(
+        self,
+        *,
+        task_title: str,
+        original_instruction: str,
+        desired_outcome: Optional[str] = None,
+        definition_of_done: Optional[str] = None,
+        analysis: Optional[TaskAnalysisResult | dict[str, Any]] = None,
+        plan: Optional[AgentPlan] = None,
+        user_checklist_steps: Optional[list[str]] = None,
+        linked_analysis_id: Optional[int] = None,
+        linked_sprint_id: Optional[int] = None,
+        source_reference: str = "",
+        persist: bool = True,
+    ) -> TaskOutcomeContract:
+        """Build a unified TaskOutcomeContract without extra AI credits."""
+        an_dict = analysis.model_dump() if hasattr(analysis, "model_dump") else (dict(analysis) if analysis else {})
+        title = (task_title or "").strip()[:190] or str(an_dict.get("task_summary") or original_instruction)[:120]
+        instruction = (original_instruction or "").strip()
+        if len(instruction) < 3:
+            raise OrchestrationError("Cannot create an outcome contract without a task instruction.")
+
+        outcome = (
+            (desired_outcome or "").strip()
+            or str(an_dict.get("task_summary") or "").strip()
+            or (plan.summary if plan else "")
+            or f"Complete: {title}"
+        )
+        dod = (
+            (definition_of_done or "").strip()
+            or str(an_dict.get("success_criteria") or "").strip()
+            or (
+                f"All {len(plan.steps)} agent deliverable(s) pass structural verification and user action items are confirmed."
+                if plan
+                else "All planned steps executed and verified with concrete evidence."
+            )
+        )
+        blocker = str(an_dict.get("detected_blocker") or "Unknown or other")
+        missing_info = list(an_dict.get("missing_information") or [])
+        first_action = str(an_dict.get("first_action") or "").strip()
+
+        required_actions: list[str] = []
+        dependencies: dict[str, list[str]] = {}
+        selected_tools: list[str] = []
+        approval_reqs: list[str] = []
+        checklist: list[ChecklistItem] = []
+        now = utc_now_iso()
+
+        if plan is not None:
+            for s in plan.steps:
+                required_actions.append(f"[agent] {s.title} ({s.tool_name})")
+                dependencies[s.step_id] = list(s.depends_on)
+                if s.tool_name not in selected_tools:
+                    selected_tools.append(s.tool_name)
+                if s.requires_approval:
+                    approval_reqs.append(f"{s.step_id}: Explicit user approval before saving {s.tool_name} output")
+                checklist.append(
+                    ChecklistItem(
+                        item_id=s.step_id,
+                        title=s.title,
+                        actor_type="agent",
+                        depends_on=list(s.depends_on),
+                        status=_step_status_to_checklist_status(s.status),
+                        evidence=s.verification.summary if (s.verification and s.verification.verified) else "",
+                        updated_at=now,
+                    )
+                )
+
+        user_items = list(user_checklist_steps or [])
+        if not user_items and an_dict.get("action_steps"):
+            user_items = [str(x).strip() for x in an_dict["action_steps"] if str(x).strip()]
+
+        for idx, txt in enumerate(user_items, start=1):
+            uid = f"user_{idx}"
+            required_actions.append(f"[user] {txt}")
+            checklist.append(
+                ChecklistItem(
+                    item_id=uid,
+                    title=txt[:235],
+                    actor_type="user",
+                    depends_on=[],
+                    status="pending",
+                    evidence="",
+                    updated_at=now,
+                )
+            )
+
+        records = [step_to_execution_record(s) for s in (plan.steps if plan else [])]
+        artifacts = _extract_artifacts_from_plan(plan) if plan else []
+        checks = _extract_verification_checks_from_plan(plan) if plan else []
+        status = compute_contract_status(records, checklist, has_plan=(plan is not None))
+
+        contract = TaskOutcomeContract(
+            contract_id=f"ctr_{uuid.uuid4().hex[:8]}",
+            task_title=title,
+            original_instruction=instruction,
+            desired_outcome=outcome[:600],
+            blocker_category=blocker,
+            definition_of_done=dod[:600],
+            missing_information=[str(x) for x in missing_info[:5]],
+            first_action=first_action[:400],
+            required_actions=required_actions,
+            dependencies=dependencies,
+            selected_tools=selected_tools,
+            approval_requirements=approval_reqs,
+            execution_status=status,
+            generated_artifacts=artifacts,
+            verification_checks=checks,
+            execution_records=records,
+            checklist_items=checklist,
+            final_outcome=_summarize_contract_outcome(status, records, checklist),
+            linked_analysis_id=linked_analysis_id,
+            linked_plan_id=plan.plan_id if plan else None,
+            linked_sprint_id=linked_sprint_id,
+            source_reference=(source_reference or "")[:240],
+            created_at=now,
+            updated_at=now,
+        )
+        if persist:
+            self.history.save_task_contract(contract)
+        return contract
+
+    def sync_contract_with_plan(
+        self,
+        contract: TaskOutcomeContract,
+        plan: AgentPlan,
+        *,
+        persist: bool = True,
+    ) -> TaskOutcomeContract:
+        """Refresh a contract's execution records, artifacts, checks, and honest status from an AgentPlan."""
+        records = [step_to_execution_record(s) for s in plan.steps]
+        artifacts = _extract_artifacts_from_plan(plan)
+        checks = _extract_verification_checks_from_plan(plan)
+
+        # Keep user checklist items untouched; sync agent-owned checklist rows from plan steps
+        user_items = [i for i in contract.checklist_items if i.actor_type == "user"]
+        now = utc_now_iso()
+        agent_items = [
+            ChecklistItem(
+                item_id=s.step_id,
+                title=s.title,
+                actor_type="agent",
+                depends_on=list(s.depends_on),
+                status=_step_status_to_checklist_status(s.status),
+                evidence=s.verification.summary if (s.verification and s.verification.verified) else (s.error or ""),
+                updated_at=now,
+            )
+            for s in plan.steps
+        ]
+        merged_checklist = agent_items + user_items
+        new_status = compute_contract_status(records, merged_checklist, has_plan=True)
+
+        updated = contract.model_copy(
+            update={
+                "linked_plan_id": plan.plan_id,
+                "execution_records": records,
+                "generated_artifacts": artifacts,
+                "verification_checks": checks,
+                "checklist_items": merged_checklist,
+                "execution_status": new_status,
+                "final_outcome": _summarize_contract_outcome(new_status, records, merged_checklist),
+                "updated_at": now,
+            }
+        )
+        if persist:
+            self.history.save_task_contract(updated)
+        return updated
+
+    def record_user_checklist_update(
+        self,
+        contract: TaskOutcomeContract,
+        item_id: str,
+        status: Literal["pending", "in_progress", "completed", "blocked"],
+        *,
+        evidence: str = "",
+        persist: bool = True,
+    ) -> TaskOutcomeContract:
+        """Update a user-owned checklist item with optional evidence and recompute honest contract status."""
+        found = False
+        now = utc_now_iso()
+        updated_items: list[ChecklistItem] = []
+        for item in contract.checklist_items:
+            if item.item_id == item_id:
+                found = True
+                if item.actor_type == "agent":
+                    raise OrchestrationError(
+                        f"Agent item '{item_id}' cannot be manually marked complete without tool verification."
+                    )
+                updated_items.append(
+                    item.model_copy(update={"status": status, "evidence": (evidence or "").strip()[:600], "updated_at": now})
+                )
+            else:
+                updated_items.append(item)
+        if not found:
+            raise OrchestrationError(f"Unknown checklist item '{item_id}'.")
+
+        new_status = compute_contract_status(
+            contract.execution_records,
+            updated_items,
+            has_plan=(contract.linked_plan_id is not None),
+        )
+        updated = contract.model_copy(
+            update={
+                "checklist_items": updated_items,
+                "execution_status": new_status,
+                "final_outcome": _summarize_contract_outcome(new_status, contract.execution_records, updated_items),
+                "updated_at": now,
+            }
+        )
+        if persist:
+            self.history.save_task_contract(updated)
+        return updated
+
+    def classify_contract_outcome(
+        self,
+        contract: TaskOutcomeContract,
+        *,
+        decision_service: Optional[Any] = None,
+        persist: bool = True,
+    ) -> TaskOutcomeContract:
+        """Advisory-only Sarvam Prism outcome classification. Never alters execution_status or approvals."""
+        from services.decision_service import DecisionService
+
+        svc = decision_service if decision_service is not None else DecisionService(db=self.history.db)
+        verified_agent = sum(
+            1 for r in contract.execution_records if r.status == "verified_completed" and r.verification_status == "passed"
+        )
+        done_user = sum(1 for i in contract.checklist_items if i.actor_type == "user" and i.status == "completed")
+        total_items = len(contract.execution_records) + sum(1 for i in contract.checklist_items if i.actor_type == "user")
+        note = contract.final_outcome or f"Contract status: {contract.execution_status}"
+
+        decision = svc.classify_execution_outcome(
+            task_summary=contract.task_title,
+            outcome_note=note,
+            completed_steps=verified_agent + done_user,
+            total_steps=max(1, total_items),
+            save_log=persist,
+        )
+        advisory = {
+            "advisory_only": True,
+            "model": decision.model,
+            "outcome_class": decision.outcome_class,
+            "outcome_prob": decision.outcome_prob,
+            "follow_up_needed": decision.follow_up_needed,
+            "follow_up_needed_prob": decision.follow_up_needed_prob,
+            "latency_ms": decision.latency_ms,
+        }
+        # Deliberately leaves execution_status unchanged so advisory AI scores never fabricate completion
+        updated = contract.model_copy(
+            update={"advisory_outcome_classification": advisory, "updated_at": utc_now_iso()}
+        )
+        if persist:
+            self.history.save_task_contract(updated)
+        return updated
+
+
+def _step_status_to_checklist_status(step_status: StepStatus) -> Literal["pending", "in_progress", "completed", "blocked"]:
+    if step_status == "verified":
+        return "completed"
+    if step_status == "running":
+        return "in_progress"
+    if step_status in ("failed", "rejected", "skipped"):
+        return "blocked"
+    return "pending"
+
+
+def step_to_execution_record(step: AgentStep) -> ExecutionActionRecord:
+    """Map an AgentStep into the standardized auditable ExecutionActionRecord schema."""
+    status_map = {
+        "proposed": "ready_for_approval",
+        "approved": "approved",
+        "running": "executing",
+        "completed": "partially_completed",  # Executed without verified pass yet — never claims verified_completed!
+        "verified": "verified_completed",
+        "failed": "failed",
+        "rejected": "rejected",
+        "skipped": "skipped",
+    }
+    mapped_status = status_map.get(step.status, "planned")
+    if step.verification is not None:
+        v_status = "passed" if step.verification.verified else "failed"
+        v_evidence = [f"{'PASS' if c.passed else 'FAIL'} {c.name}: {c.detail}" for c in step.verification.checks]
+    elif step.status == "verified":
+        # Safeguard: never mark passed without verification checks
+        v_status = "unverifiable"
+        v_evidence = []
+        mapped_status = "partially_completed"
+    else:
+        v_status = "not_checked"
+        v_evidence = []
+
+    out_ref = f"generated/{step.filename}" if step.filename else step.saved_path
+    return ExecutionActionRecord(
+        action_id=step.step_id,
+        tool_name=step.tool_name,
+        actor_type="agent",
+        status=mapped_status,  # type: ignore[arg-type]
+        started_at=step.started_at,
+        completed_at=step.finished_at,
+        output_reference=out_ref,
+        verification_status=v_status,  # type: ignore[arg-type]
+        verification_evidence=v_evidence,
+        error_message=step.error,
+    )
+
+
+def _extract_artifacts_from_plan(plan: AgentPlan) -> list[dict[str, str]]:
+    artifacts: list[dict[str, str]] = []
+    for s in plan.steps:
+        if s.filename and s.status == "verified":
+            artifacts.append(
+                {
+                    "action_id": s.step_id,
+                    "tool_name": s.tool_name,
+                    "title": s.output_title or s.title,
+                    "filename": s.filename,
+                    "path": s.saved_path or f"generated/{s.filename}",
+                }
+            )
+    return artifacts
+
+
+def _extract_verification_checks_from_plan(plan: AgentPlan) -> list[dict[str, object]]:
+    rows: list[dict[str, object]] = []
+    for s in plan.steps:
+        if s.verification is not None:
+            for c in s.verification.checks:
+                rows.append(
+                    {
+                        "action_id": s.step_id,
+                        "name": c.name,
+                        "passed": bool(c.passed),
+                        "detail": c.detail,
+                    }
+                )
+    return rows
+
+
+def compute_contract_status(
+    execution_records: list[ExecutionActionRecord],
+    checklist_items: list[ChecklistItem],
+    *,
+    has_plan: bool = False,
+) -> ContractStatus:
+    """Derive an honest ContractStatus across both agent actions and user-owned checklist items.
+
+    Strict invariant: NEVER returns 'verified_completed' unless every agent action is
+    verified_completed with verification_status == 'passed' AND every user checklist item is completed.
+    """
+    user_items = [i for i in checklist_items if i.actor_type == "user"]
+    total_actions = len(execution_records) + len(user_items)
+    if total_actions == 0:
+        return "planned"
+
+    agent_statuses = [r.status for r in execution_records]
+    if any(st == "executing" for st in agent_statuses):
+        return "executing"
+
+    agent_verified = [
+        r for r in execution_records if r.status == "verified_completed" and r.verification_status == "passed"
+    ]
+    agent_failed_or_blocked = [r for r in execution_records if r.status in ("failed", "rejected", "skipped")]
+    agent_awaiting_approval = [r for r in execution_records if r.status == "ready_for_approval"]
+    agent_approved_pending = [r for r in execution_records if r.status == "approved"]
+    agent_partial = [r for r in execution_records if r.status == "partially_completed"]
+
+    user_done = [i for i in user_items if i.status == "completed"]
+    user_remaining = [i for i in user_items if i.status != "completed"]
+
+    all_agent_verified = len(agent_verified) == len(execution_records)
+    all_user_done = len(user_done) == len(user_items)
+
+    if all_agent_verified and all_user_done and (execution_records or user_items):
+        return "verified_completed"
+
+    if agent_awaiting_approval and not agent_verified and not agent_failed_or_blocked and not user_done:
+        return "ready_for_approval"
+
+    if agent_approved_pending and not agent_verified and not agent_failed_or_blocked and not user_done:
+        return "approved"
+
+    if agent_failed_or_blocked and not agent_verified and not user_done:
+        if any(r.status == "failed" for r in agent_failed_or_blocked):
+            return "failed"
+        return "partially_completed"
+
+    if agent_failed_or_blocked or agent_partial:
+        return "partially_completed"
+
+    if agent_verified and (agent_awaiting_approval or agent_approved_pending):
+        return "partially_completed"
+
+    if user_done and user_remaining:
+        return "partially_completed"
+
+    # All agent work is verified (or no agent work existed), yet user items remain open
+    if all_agent_verified and user_remaining:
+        return "requires_user_action"
+
+    if has_plan and agent_awaiting_approval:
+        return "ready_for_approval"
+
+    return "planned"
+
+
+def _summarize_contract_outcome(
+    status: ContractStatus,
+    execution_records: list[ExecutionActionRecord],
+    checklist_items: list[ChecklistItem],
+) -> str:
+    agent_ok = sum(
+        1 for r in execution_records if r.status == "verified_completed" and r.verification_status == "passed"
+    )
+    agent_total = len(execution_records)
+    user_items = [i for i in checklist_items if i.actor_type == "user"]
+    user_ok = sum(1 for i in user_items if i.status == "completed")
+    user_total = len(user_items)
+    parts = []
+    if agent_total:
+        parts.append(f"{agent_ok}/{agent_total} agent action(s) verified")
+    if user_total:
+        parts.append(f"{user_ok}/{user_total} user step(s) completed")
+    detail = " · ".join(parts) if parts else "No actions defined yet"
+    return f"Status: {status.replace('_', ' ')} ({detail})."
+

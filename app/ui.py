@@ -173,209 +173,18 @@ def _render_missing_key_banner() -> None:
 
 
 def render_overview() -> None:
-    history = HistoryService()
-    stats = history.get_statistics()
-    active = st.session_state.get("active_sprint")
-    last_analysis = st.session_state.get("last_analysis")
+    """Milestone E landing page: 5-Question Execution Workspace."""
+    from app.workspace_ui import render_execution_workspace
 
-    # Hero card
-    st.markdown(
-        """
-        <div class="ds-hero">
-            <span class="ds-hero-kicker">AI Execution Partner · Powered by Sarvam AI</span>
-            <h1 class="ds-hero-title">Stop planning. Start finishing.</h1>
-            <p class="ds-hero-sub">
-                Drop a task you have been putting off. DoneSprint diagnoses the blocker, builds a realistic
-                15-minute execution sprint, drafts starter deliverables, and coaches you live until you ship real progress.
-            </p>
-        </div>
-        """,
-        unsafe_allow_html=True,
+    render_execution_workspace(
+        kpi_card_fn=_kpi_card,
+        missing_key_banner_fn=_render_missing_key_banner,
+        voice_panel_fn=_render_voice_input_panel,
+        document_panel_fn=_render_document_upload_panel,
+        listen_control_fn=_render_listen_control,
+        status_badge_fn=_step_status_badge_html,
+        format_timestamp_fn=_format_timestamp,
     )
-
-    _render_missing_key_banner()
-
-    # KPI Row (100% real SQLite records)
-    c1, c2, c3, c4 = st.columns(4)
-    with c1:
-        focus_display = f"{stats['total_focus_min']:.0f} min" if stats["total_focus_min"] >= 1 else f"{stats['total_focus_sec']} sec"
-        _kpi_card("Total Focus Time", focus_display, f"Avg {stats['avg_focus_min']:.1f} min / sprint", "#A5B4FC")
-    with c2:
-        _kpi_card("Completed Sprints", str(stats["completed_sprints"]), f"{stats['partial_sprints']} partial · {stats['interrupted_sprints']} interrupted", "#6EE7B7")
-    with c3:
-        _kpi_card("Completion Rate", f"{stats['completion_rate']:.0f}%", f"{stats['completed_steps']}/{stats['total_steps']} steps finished", "#F8FAFC")
-    with c4:
-        _kpi_card("Total Sprints", str(stats["total_sprints"]), "Finalized persistent sessions", "#FCD34D")
-
-    st.markdown("<div style='height: 16px;'></div>", unsafe_allow_html=True)
-
-    # Primary Workspace Row: Quick-Start / Next Action + Workflow Launchers
-    left, right = st.columns([1.35, 1.0], gap="large")
-
-    with left:
-        if active and not active.get("finalized"):
-            rem = compute_remaining_seconds(active)
-            done_cnt, total_cnt, pct = compute_step_progress(active.get("steps", []))
-            st.markdown(
-                f"""
-                <div class="ds-first-action">
-                    <div class="ds-first-action-label">Active Focus Sprint In Progress</div>
-                    <div class="ds-first-action-text">{html.escape(active.get('task_name', ''))}</div>
-                    <div class="ds-muted" style="margin-top:6px;">
-                        Objective: {html.escape(active.get('sprint_objective', ''))}<br/>
-                        Progress: {done_cnt}/{total_cnt} steps ({pct}%) · Remaining: {format_mm_ss(rem)}
-                    </div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-            if st.button("Resume Focus Sprint →", type="primary", use_container_width=True, key="ov_resume_sprint"):
-                navigate_to("Focus Sprint")
-                st.rerun()
-        elif last_analysis:
-            meta = get_blocker_meta(last_analysis.get("detected_blocker", "Unknown or other"))
-            st.markdown(
-                f"""
-                <div class="ds-card">
-                    <div class="ds-card-title">Current Analyzed Task & First Action</div>
-                    <div style="margin-bottom:8px;">
-                        <span class="ds-badge" style="color:{meta['color']};border-color:{meta['color']}55;">
-                            Blocker: {html.escape(last_analysis.get('detected_blocker', 'Unknown or other'))}
-                        </span>
-                        <span class="ds-badge">Est. {html.escape(last_analysis.get('estimated_time', '—'))}</span>
-                    </div>
-                    <div style="font-weight:600;color:#F8FAFC;margin-bottom:8px;">
-                        {html.escape(last_analysis.get('task_summary', ''))}
-                    </div>
-                    <div class="ds-first-action" style="margin:8px 0 0 0;">
-                        <div class="ds-first-action-label">Next Micro-Action (&lt; 3 min)</div>
-                        <div class="ds-first-action-text">{html.escape(last_analysis.get('first_action', ''))}</div>
-                    </div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-            b1, b2 = st.columns(2)
-            with b1:
-                if st.button("Start 15-Min Focus Sprint →", type="primary", use_container_width=True, key="ov_start_from_analysis"):
-                    st.session_state["sprint_prefill_task"] = last_analysis.get("raw_task") or last_analysis.get("task_summary", "")
-                    st.session_state["sprint_prefill_blocker"] = last_analysis.get("detected_blocker", "Unknown or other")
-                    st.session_state["sprint_prefill_hint"] = last_analysis.get("first_action", "")
-                    st.session_state["sprint_prefill_analysis_id"] = last_analysis.get("analysis_id")
-                    navigate_to("Focus Sprint")
-                    st.rerun()
-            with b2:
-                if st.button("Analyze Another Task", use_container_width=True, key="ov_analyze_another"):
-                    navigate_to("Task Analysis")
-                    st.rerun()
-        else:
-            st.markdown(
-                """
-                <div class="ds-card">
-                    <div class="ds-card-title">Quick-Start a Task</div>
-                    <div class="ds-muted">Enter something you have been delaying to analyze it or jump straight into a 15-minute sprint.</div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-            quick_task = st.text_input(
-                "Task you want to finish",
-                placeholder="e.g., Prepare for my Python interview tomorrow",
-                key="ov_quick_task_input",
-                label_visibility="collapsed",
-            )
-            qb1, qb2 = st.columns(2)
-            with qb1:
-                if st.button("Analyze & Detect Blocker", type="primary", use_container_width=True, key="ov_go_analyze"):
-                    if quick_task.strip():
-                        st.session_state["task_input_draft"] = quick_task.strip()
-                    navigate_to("Task Analysis")
-                    st.rerun()
-            with qb2:
-                if st.button("Launch 15-Min Sprint", use_container_width=True, key="ov_go_sprint"):
-                    if quick_task.strip():
-                        st.session_state["sprint_prefill_task"] = quick_task.strip()
-                    navigate_to("Focus Sprint")
-                    st.rerun()
-
-        # Recent Activity
-        st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
-        st.markdown('<div class="ds-card-title">Recent Sprint Activity</div>', unsafe_allow_html=True)
-        recent = stats.get("recent_activity", [])
-        if not recent:
-            st.markdown(
-                """
-                <div class="ds-card">
-                    <div class="ds-card-body ds-muted">
-                        No sprint history yet. Complete your first 15-minute Focus Sprint and it will appear here automatically.
-                    </div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-        else:
-            for item in recent[:5]:
-                dur_min = round(int(item.get("actual_duration_sec") or 0) / 60.0, 1)
-                badge = _status_badge_html(item.get("status", "in_progress"))
-                st.markdown(
-                    f"""
-                    <div class="ds-card" style="padding:12px 16px;margin-bottom:8px;">
-                        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
-                            <div style="font-weight:600;color:#F1F5F9;font-size:0.90rem;">{html.escape(item.get('task_name', '')[:64])}</div>
-                            <div>{badge}</div>
-                        </div>
-                        <div class="ds-muted" style="margin-top:4px;font-size:0.78rem;">
-                            {item.get('completed_steps', 0)}/{item.get('total_steps', 0)} steps · {dur_min} min · {html.escape(item.get('detected_blocker', 'Unknown or other'))} · {_format_timestamp(item.get('start_time'))}
-                        </div>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-
-    with right:
-        st.markdown('<div class="ds-card-title">Core Execution Workflow</div>', unsafe_allow_html=True)
-        st.markdown(
-            """
-            <div class="ds-card" style="padding:14px 16px;">
-                <div style="font-weight:700;color:#A5B4FC;font-size:0.84rem;">01 · Task Analysis & Blocker Engine</div>
-                <div class="ds-muted" style="margin-top:3px;">Identify why you are stuck across 8 procrastination categories and get one tiny starting step.</div>
-            </div>
-            <div class="ds-card" style="padding:14px 16px;">
-                <div style="font-weight:700;color:#6EE7B7;font-size:0.84rem;">02 · AI Action Execution Center</div>
-                <div class="ds-muted" style="margin-top:3px;">Draft interview questions, project READMEs, or study plans — review and approve before saving.</div>
-            </div>
-            <div class="ds-card" style="padding:14px 16px;">
-                <div style="font-weight:700;color:#FCD34D;font-size:0.84rem;">03 · 15-Minute Focus Sprint + Coach</div>
-                <div class="ds-muted" style="margin-top:3px;">Run a real countdown timer, check off steps, and message your live context-aware accountability coach.</div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-        # Quick nav buttons
-        if st.button("Open AI Action Center →", use_container_width=True, key="ov_btn_actions"):
-            navigate_to("AI Action Center")
-            st.rerun()
-        if st.button("View Productivity Insights →", use_container_width=True, key="ov_btn_insights"):
-            navigate_to("Productivity Insights")
-            st.rerun()
-
-        # Productivity summary box
-        summary_msg = (
-            f"You have completed {stats['completed_sprints']} of {stats['total_sprints']} recorded sprints "
-            f"({stats['completion_rate']:.0f}% completion rate) and checked off {stats['completed_steps']} action steps."
-            if stats["total_sprints"] > 0
-            else "Complete at least 3 sprints to unlock data-grounded productivity insights and trends."
-        )
-        st.markdown(
-            f"""
-            <div class="ds-card" style="margin-top:10px;background:rgba(15,23,42,0.7);">
-                <div class="ds-card-title">Productivity Summary</div>
-                <div class="ds-card-body ds-muted">{html.escape(summary_msg)}</div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1110,7 +919,11 @@ def render_task_analysis() -> None:
         _render_document_upload_panel()
 
         if st.session_state.get("doc_source_reference"):
-            st.info(f"Source document attached: `{st.session_state['doc_source_reference']}`")
+            sc1, sc2 = st.columns([4, 1])
+            sc1.info(f"Source document attached: `{st.session_state['doc_source_reference']}`")
+            if sc2.button("Clear doc", key="ta_clear_doc_ref", use_container_width=True):
+                st.session_state["doc_source_reference"] = ""
+                st.rerun()
 
         st.markdown('<div class="ds-muted" style="margin-bottom:6px;margin-top:6px;">Try an example:</div>', unsafe_allow_html=True)
         ex_cols = st.columns(4)
@@ -1230,6 +1043,15 @@ def render_task_analysis() -> None:
                     payload["raw_task"] = task_text.strip()
                     payload["analysis_id"] = analysis_id
                     st.session_state["last_analysis"] = payload
+                    ext_cur = st.session_state.get("last_doc_extraction")
+                    if isinstance(ext_cur, dict) and ext_cur.get("extraction_id") and st.session_state.get("doc_source_reference"):
+                        try:
+                            DocumentService().mark_extraction_confirmed(
+                                int(ext_cur["extraction_id"]),
+                                linked_analysis_id=analysis_id,
+                            )
+                        except Exception:
+                            pass
                     st.success("Task analyzed and saved to your local workspace.")
                 except (ValueError, SarvamServiceError) as exc:
                     st.error(str(exc))
@@ -1243,7 +1065,7 @@ def render_task_analysis() -> None:
             if suggested == "none":
                 suggested = recommend_action_for_task(last.get("raw_task", ""))
 
-            act_c1, act_c2 = st.columns(2)
+            act_c1, act_c2, act_c3 = st.columns(3)
             with act_c1:
                 if st.button("Convert to 15-Min Focus Sprint →", type="primary", use_container_width=True, key="ta_send_sprint"):
                     st.session_state["sprint_prefill_task"] = last.get("raw_task") or last.get("task_summary", "")
@@ -1260,6 +1082,29 @@ def render_task_analysis() -> None:
                     st.session_state["action_prefill_topic"] = last.get("raw_task") or last.get("task_summary", "")
                     navigate_to("AI Action Center")
                     st.rerun()
+            with act_c3:
+                if st.button("Open Execution Workspace →", use_container_width=True, key="ta_build_contract"):
+                    with st.spinner("Creating Execution Contract & Agent Plan…"):
+                        try:
+                            orch = AgentOrchestratorService()
+                            raw_t = last.get("raw_task") or last.get("task_summary", "")
+                            plan = orch.create_plan(goal=raw_t) if suggested in ACTION_REGISTRY else None
+                            contract = orch.build_outcome_contract(
+                                task_title=str(last.get("task_summary") or raw_t)[:120],
+                                original_instruction=raw_t,
+                                analysis=last,
+                                plan=plan,
+                                linked_analysis_id=last.get("analysis_id"),
+                                source_reference=st.session_state.get("doc_source_reference", ""),
+                            )
+                            if plan:
+                                st.session_state["agent_plan"] = plan.model_dump()
+                            st.session_state["active_contract_id"] = contract.contract_id
+                            st.session_state["active_contract"] = contract.model_dump()
+                            navigate_to("Overview")
+                            st.rerun()
+                        except (OrchestrationError, SarvamServiceError) as exc:
+                            st.error(str(exc))
 
     with tab_blocker:
         st.markdown(
@@ -1495,7 +1340,15 @@ def _render_agent_plan_tab(engine: ActionEngineService) -> None:
             if step.error:
                 st.error(step.error)
             if step.filename and step.saved_path:
+                from app.workspace_ui import render_artifact_downloads
+
                 st.caption(f"Saved file: `generated/{step.filename}`")
+                render_artifact_downloads(
+                    step.saved_path,
+                    filename=step.filename,
+                    key_prefix=f"ag_step_{plan.plan_id}_{step.step_id}",
+                    show_preview=True,
+                )
 
         if step.status == "proposed":
             sc1, sc2, _ = st.columns([1, 1, 2])
@@ -1627,22 +1480,25 @@ def render_action_center() -> None:
         _render_agent_history_section(HistoryService())
 
     with tab_create:
-        # Tool selector cards
-        tcols = st.columns(len(tools))
-        for idx, tool in enumerate(tools):
-            selected = st.session_state.get("action_prefill_tool") == tool.name
-            border = "#6366F1" if selected else "rgba(148,163,184,0.16)"
-            bg = "rgba(99,102,241,0.14)" if selected else "rgba(17,24,39,0.85)"
-            with tcols[idx]:
-                st.markdown(
-                    f"""
-                    <div class="ds-card" style="border-color:{border};background:{bg};padding:14px 16px;min-height:112px;">
-                        <div style="font-weight:700;color:#F8FAFC;font-size:0.92rem;">{html.escape(tool.display_name)}</div>
-                        <div class="ds-muted" style="font-size:0.80rem;margin-top:5px;">{html.escape(tool.description)}</div>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
+        # Tool selector cards (clean wrapped grid, max 4 per row)
+        cols_per_row = 4 if len(tools) >= 4 else max(1, len(tools))
+        for start in range(0, len(tools), cols_per_row):
+            chunk = tools[start : start + cols_per_row]
+            tcols = st.columns(cols_per_row)
+            for idx, tool in enumerate(chunk):
+                selected = st.session_state.get("action_prefill_tool") == tool.name
+                border = "#6366F1" if selected else "rgba(148,163,184,0.16)"
+                bg = "rgba(99,102,241,0.14)" if selected else "rgba(17,24,39,0.85)"
+                with tcols[idx]:
+                    st.markdown(
+                        f"""
+                        <div class="ds-card" style="border-color:{border};background:{bg};padding:12px 14px;min-height:108px;margin-bottom:8px;">
+                            <div style="font-weight:700;color:#F8FAFC;font-size:0.88rem;">{html.escape(tool.display_name)}</div>
+                            <div class="ds-muted" style="font-size:0.78rem;margin-top:4px;">{html.escape(tool.description)}</div>
+                        </div>
+                        """,
+                        unsafe_allow_html=True,
+                    )
 
         default_idx = (
             tool_names.index(st.session_state["action_prefill_tool"])
@@ -1737,6 +1593,55 @@ def render_action_center() -> None:
                     "target_outcome": target_outcome,
                     "document_type": doc_type,
                 }
+            elif chosen_tool == "create_document":
+                c1, c2 = st.columns([2, 1])
+                title = c1.text_input("Document title", value=prefill_topic[:100], placeholder="e.g., DBMS Exam Revision Notes")
+                doc_kind = c2.selectbox("Document kind", ["Action Plan", "Study Notes", "Project Plan", "Meeting Summary", "Checklist", "General Notes"])
+                objective = st.text_area("Objective", placeholder="What should this document make clear or help you finish?", height=75)
+                src_pts = st.text_area("Source notes / bullet points (optional)", placeholder="Paste raw notes or requirements…", height=85)
+                audience = st.text_input("Audience (optional)", placeholder="e.g., Myself before Friday's exam")
+                raw_inputs = {
+                    "title": title,
+                    "doc_kind": doc_kind,
+                    "objective": objective,
+                    "source_points": src_pts,
+                    "audience": audience,
+                }
+            elif chosen_tool == "build_interview_package":
+                c1, c2, c3 = st.columns([2, 1, 1])
+                t_role = c1.text_input("Target role", value=prefill_topic[:100], placeholder="e.g., Python Backend Developer")
+                i_lvl = c2.selectbox("Experience level", ["Beginner", "Intermediate", "Senior"], index=1, key="pkg_lvl")
+                i_hrs = c3.number_input("Hours until interview", min_value=1, max_value=336, value=18, step=1)
+                t_focus = st.text_input("Technical focus areas (optional)", placeholder="e.g., Python, FastAPI, SQL, System Design")
+                bg = st.text_area("Background / resume highlights (optional)", placeholder="Briefly summarize projects or experience…", height=75)
+                q_cnt = st.slider("Number of questions", min_value=4, max_value=18, value=8, key="pkg_qcnt")
+                raw_inputs = {
+                    "target_role": t_role,
+                    "experience_level": i_lvl,
+                    "hours_until_interview": int(i_hrs),
+                    "tech_focus": t_focus,
+                    "background_summary": bg,
+                    "question_count": q_cnt,
+                }
+            elif chosen_tool == "create_schedule_plan":
+                c1, c2 = st.columns([2, 1])
+                g_title = c1.text_input("Schedule title", value=prefill_topic[:100], placeholder="e.g., Interview Prep Sprint Plan")
+                s_date = c2.text_input("Start date YYYY-MM-DD (optional)", placeholder="Leave blank for today")
+                tasks_txt = st.text_area("Tasks to schedule (one per line)", placeholder="Review Python fundamentals\nPractice 4 SQL queries\nRehearse 3 HR STAR stories\nRun 15-min mock drill", height=95)
+                c3, c4, c5, c6 = st.columns([1, 1, 1, 1])
+                s_time = c3.text_input("Daily start (HH:MM)", value="09:00")
+                b_min = c4.number_input("Block (min)", min_value=15, max_value=180, value=45, step=5)
+                s_days = c5.number_input("Days", min_value=1, max_value=14, value=2, step=1)
+                exp_ics = c6.checkbox("Export .ics", value=True)
+                raw_inputs = {
+                    "goal_title": g_title,
+                    "tasks_to_schedule": tasks_txt,
+                    "start_date": s_date,
+                    "daily_start_time": s_time,
+                    "block_minutes": int(b_min),
+                    "days": int(s_days),
+                    "export_ics": bool(exp_ics),
+                }
 
             submitted = st.form_submit_button("Generate Proposal for Review", type="primary", use_container_width=True)
 
@@ -1814,15 +1719,25 @@ def render_action_center() -> None:
 
         last_saved = st.session_state.get("last_approved_action")
         if last_saved:
+            from app.workspace_ui import render_artifact_downloads
+
             st.success(f"Approved and saved locally to `generated/{last_saved['filename']}`.")
-            st.download_button(
-                label=f"⬇ Download {last_saved['filename']}",
-                data=last_saved["content_markdown"].encode("utf-8"),
-                file_name=last_saved["filename"],
-                mime="text/markdown",
-                type="primary",
-                key="ac_dl_last",
-            )
+            if last_saved.get("saved_path"):
+                render_artifact_downloads(
+                    last_saved["saved_path"],
+                    filename=last_saved["filename"],
+                    key_prefix="ac_dl_last",
+                    show_preview=False,
+                )
+            else:
+                st.download_button(
+                    label=f"⬇ Download {last_saved['filename']}",
+                    data=last_saved["content_markdown"].encode("utf-8"),
+                    file_name=last_saved["filename"],
+                    mime="text/markdown",
+                    type="primary",
+                    key="ac_dl_last",
+                )
 
     with tab_saved:
         saved_rows = engine.list_saved_actions(limit=30)
@@ -3112,7 +3027,7 @@ def render_settings() -> None:
                     <div>
                         <div class="ds-kpi-label">Total Tokens</div>
                         <div style="font-family:'JetBrains Mono',monospace;font-size:1.35rem;font-weight:700;color:#A5B4FC;">{usage['total_tokens']:,}</div>
-                        <div class="ds-muted" style="font-size:0.70rem;">est. ₹{usage.get('estimated_cost_inr', 0.0):.4f}</div>
+                        <div class="ds-muted" style="font-size:0.70rem;">est. ₹{usage.get('estimated_cost_inr', 0.0):.4f} (105B chat only)</div>
                     </div>
                     <div>
                         <div class="ds-kpi-label">Succeeded / Failed</div>

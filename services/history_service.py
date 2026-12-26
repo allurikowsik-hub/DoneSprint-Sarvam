@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from datetime import datetime
 from typing import Any, Optional
@@ -593,3 +594,229 @@ class HistoryService:
         if not lines:
             return ""
         return "RELEVANT PAST EXECUTION HISTORY (use to avoid repeating blockers, do not fabricate extra facts):\n" + "\n".join(lines[:7])
+
+    # ─────────────────────────────────────────────────────────────────────
+    # Milestone B: Persistent Task Outcome Contracts & Checklist Items
+    # ─────────────────────────────────────────────────────────────────────
+
+    def save_task_contract(self, contract: Any) -> str:
+        """Upsert a TaskOutcomeContract and its checklist items in SQLite."""
+        from services.models import TaskOutcomeContract
+
+        c: TaskOutcomeContract = (
+            contract
+            if isinstance(contract, TaskOutcomeContract)
+            else TaskOutcomeContract.model_validate(contract)
+        )
+        now = utc_now_iso()
+        self.db.execute(
+            """
+            INSERT INTO task_contracts (
+                contract_id, task_title, original_instruction, desired_outcome,
+                blocker_category, definition_of_done, missing_information_json,
+                first_action, required_actions_json, dependencies_json,
+                selected_tools_json, approval_requirements_json, execution_status,
+                generated_artifacts_json, verification_checks_json,
+                execution_records_json, final_outcome, advisory_classification_json,
+                linked_analysis_id, linked_plan_id, linked_sprint_id,
+                source_reference, created_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(contract_id) DO UPDATE SET
+                task_title = excluded.task_title,
+                original_instruction = excluded.original_instruction,
+                desired_outcome = excluded.desired_outcome,
+                blocker_category = excluded.blocker_category,
+                definition_of_done = excluded.definition_of_done,
+                missing_information_json = excluded.missing_information_json,
+                first_action = excluded.first_action,
+                required_actions_json = excluded.required_actions_json,
+                dependencies_json = excluded.dependencies_json,
+                selected_tools_json = excluded.selected_tools_json,
+                approval_requirements_json = excluded.approval_requirements_json,
+                execution_status = excluded.execution_status,
+                generated_artifacts_json = excluded.generated_artifacts_json,
+                verification_checks_json = excluded.verification_checks_json,
+                execution_records_json = excluded.execution_records_json,
+                final_outcome = excluded.final_outcome,
+                advisory_classification_json = excluded.advisory_classification_json,
+                linked_analysis_id = excluded.linked_analysis_id,
+                linked_plan_id = excluded.linked_plan_id,
+                linked_sprint_id = excluded.linked_sprint_id,
+                source_reference = excluded.source_reference,
+                updated_at = excluded.updated_at
+            """,
+            (
+                c.contract_id,
+                c.task_title,
+                c.original_instruction,
+                c.desired_outcome,
+                c.blocker_category,
+                c.definition_of_done,
+                json.dumps(c.missing_information),
+                c.first_action,
+                json.dumps(c.required_actions),
+                json.dumps(c.dependencies),
+                json.dumps(c.selected_tools),
+                json.dumps(c.approval_requirements),
+                c.execution_status,
+                json.dumps(c.generated_artifacts),
+                json.dumps(c.verification_checks),
+                json.dumps([r.model_dump() for r in c.execution_records]),
+                c.final_outcome,
+                json.dumps(c.advisory_outcome_classification) if c.advisory_outcome_classification is not None else None,
+                c.linked_analysis_id,
+                c.linked_plan_id,
+                c.linked_sprint_id,
+                c.source_reference,
+                c.created_at or now,
+                now,
+            ),
+        )
+        if c.checklist_items:
+            self.upsert_checklist_items(c.contract_id, c.checklist_items)
+        return c.contract_id
+
+    def upsert_checklist_items(self, contract_id: str, items: list[Any]) -> None:
+        """Persist ordered checklist items for a contract without dropping existing history."""
+        from services.models import ChecklistItem
+
+        now = utc_now_iso()
+        for idx, raw in enumerate(items):
+            item = raw if isinstance(raw, ChecklistItem) else ChecklistItem.model_validate(raw)
+            self.db.execute(
+                """
+                INSERT INTO task_checklist_items (
+                    contract_id, item_id, item_order, title, actor_type,
+                    depends_on_json, status, evidence, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(contract_id, item_id) DO UPDATE SET
+                    item_order = excluded.item_order,
+                    title = excluded.title,
+                    actor_type = excluded.actor_type,
+                    depends_on_json = excluded.depends_on_json,
+                    status = excluded.status,
+                    evidence = excluded.evidence,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    contract_id,
+                    item.item_id,
+                    idx,
+                    item.title,
+                    item.actor_type,
+                    json.dumps(item.depends_on),
+                    item.status,
+                    item.evidence,
+                    item.updated_at or now,
+                ),
+            )
+
+    def get_checklist_items(self, contract_id: str) -> list[dict[str, Any]]:
+        rows = self.db.fetch_all(
+            """
+            SELECT item_id, title, actor_type, depends_on_json, status, evidence, updated_at
+            FROM task_checklist_items
+            WHERE contract_id = ?
+            ORDER BY item_order ASC, id ASC
+            """,
+            (contract_id,),
+        )
+        return [
+            {
+                "item_id": r["item_id"],
+                "title": r["title"],
+                "actor_type": r["actor_type"],
+                "depends_on": json.loads(r.get("depends_on_json") or "[]"),
+                "status": r["status"],
+                "evidence": r.get("evidence") or "",
+                "updated_at": r.get("updated_at"),
+            }
+            for r in rows
+        ]
+
+    def update_checklist_item_status(
+        self,
+        contract_id: str,
+        item_id: str,
+        status: str,
+        evidence: str = "",
+    ) -> bool:
+        """Update a single checklist item's completion status and optional evidence note."""
+        allowed = {"pending", "in_progress", "completed", "blocked"}
+        if status not in allowed:
+            raise ValueError(f"Invalid checklist status '{status}'. Allowed: {sorted(allowed)}.")
+        existing = self.db.fetch_one(
+            "SELECT id FROM task_checklist_items WHERE contract_id = ? AND item_id = ?",
+            (contract_id, item_id),
+        )
+        if not existing:
+            return False
+        self.db.execute(
+            """
+            UPDATE task_checklist_items
+            SET status = ?, evidence = ?, updated_at = ?
+            WHERE contract_id = ? AND item_id = ?
+            """,
+            (status, (evidence or "").strip()[:600], utc_now_iso(), contract_id, item_id),
+        )
+        return True
+
+    def get_task_contract(self, contract_id: str) -> Optional[dict[str, Any]]:
+        """Load a complete TaskOutcomeContract dict with checklist items."""
+        row = self.db.fetch_one("SELECT * FROM task_contracts WHERE contract_id = ?", (contract_id,))
+        if not row:
+            return None
+        adv_raw = row.get("advisory_classification_json")
+        return {
+            "contract_id": row["contract_id"],
+            "task_title": row["task_title"],
+            "original_instruction": row["original_instruction"],
+            "desired_outcome": row["desired_outcome"],
+            "blocker_category": row["blocker_category"],
+            "definition_of_done": row["definition_of_done"],
+            "missing_information": json.loads(row.get("missing_information_json") or "[]"),
+            "first_action": row.get("first_action") or "",
+            "required_actions": json.loads(row.get("required_actions_json") or "[]"),
+            "dependencies": json.loads(row.get("dependencies_json") or "{}"),
+            "selected_tools": json.loads(row.get("selected_tools_json") or "[]"),
+            "approval_requirements": json.loads(row.get("approval_requirements_json") or "[]"),
+            "execution_status": row["execution_status"],
+            "generated_artifacts": json.loads(row.get("generated_artifacts_json") or "[]"),
+            "verification_checks": json.loads(row.get("verification_checks_json") or "[]"),
+            "execution_records": json.loads(row.get("execution_records_json") or "[]"),
+            "checklist_items": self.get_checklist_items(contract_id),
+            "final_outcome": row.get("final_outcome") or "",
+            "advisory_outcome_classification": json.loads(adv_raw) if adv_raw else None,
+            "linked_analysis_id": row.get("linked_analysis_id"),
+            "linked_plan_id": row.get("linked_plan_id"),
+            "linked_sprint_id": row.get("linked_sprint_id"),
+            "source_reference": row.get("source_reference") or "",
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def list_task_contracts(self, limit: int = 20) -> list[dict[str, Any]]:
+        rows = self.db.fetch_all(
+            """
+            SELECT c.contract_id, c.task_title, c.blocker_category, c.execution_status,
+                   c.linked_analysis_id, c.linked_plan_id, c.linked_sprint_id,
+                   c.source_reference, c.created_at, c.updated_at,
+                   (SELECT COUNT(*) FROM task_checklist_items i WHERE i.contract_id = c.contract_id) AS total_items,
+                   (SELECT COUNT(*) FROM task_checklist_items i WHERE i.contract_id = c.contract_id AND i.status = 'completed') AS completed_items
+            FROM task_contracts c
+            ORDER BY c.updated_at DESC
+            LIMIT ?
+            """,
+            (int(limit),),
+        )
+        return rows
+
+    def delete_task_contract(self, contract_id: str) -> bool:
+        existing = self.db.fetch_one("SELECT contract_id FROM task_contracts WHERE contract_id = ?", (contract_id,))
+        if not existing:
+            return False
+        self.db.execute("DELETE FROM task_contracts WHERE contract_id = ?", (contract_id,))
+        return True
+

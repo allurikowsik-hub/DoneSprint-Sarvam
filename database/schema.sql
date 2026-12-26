@@ -209,7 +209,7 @@ CREATE TABLE IF NOT EXISTS document_uploads (
     -- operation values: parse, extract
     language_code TEXT NOT NULL DEFAULT 'en-IN',
     content_type TEXT NOT NULL DEFAULT 'printed',
-    model TEXT NOT NULL DEFAULT 'sarvam-vision',
+    model TEXT NOT NULL DEFAULT 'sarvam-vision-v1',
     job_id TEXT NULL,
     status TEXT NOT NULL DEFAULT 'uploaded',
     -- status values: uploaded, pending, processing, completed, partially_completed, failed, rejected, timed_out
@@ -291,3 +291,54 @@ CREATE INDEX IF NOT EXISTS idx_doc_uploads_job ON document_uploads(job_id);
 CREATE INDEX IF NOT EXISTS idx_doc_extractions_upload ON document_extractions(upload_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_semantic_memories_type ON semantic_memories(source_type, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_ai_decision_logs_created ON ai_decision_logs(created_at DESC);
+
+-- Milestone B: Unified Task Outcome Contracts & Actionable Checklist Items
+CREATE TABLE IF NOT EXISTS task_contracts (
+    contract_id TEXT PRIMARY KEY,
+    task_title TEXT NOT NULL,
+    original_instruction TEXT NOT NULL,
+    desired_outcome TEXT NOT NULL,
+    blocker_category TEXT NOT NULL DEFAULT 'Unknown or other',
+    definition_of_done TEXT NOT NULL,
+    missing_information_json TEXT NOT NULL DEFAULT '[]',
+    first_action TEXT NOT NULL DEFAULT '',
+    required_actions_json TEXT NOT NULL DEFAULT '[]',
+    dependencies_json TEXT NOT NULL DEFAULT '{}',
+    selected_tools_json TEXT NOT NULL DEFAULT '[]',
+    approval_requirements_json TEXT NOT NULL DEFAULT '[]',
+    execution_status TEXT NOT NULL DEFAULT 'planned',
+    generated_artifacts_json TEXT NOT NULL DEFAULT '[]',
+    verification_checks_json TEXT NOT NULL DEFAULT '[]',
+    execution_records_json TEXT NOT NULL DEFAULT '[]',
+    final_outcome TEXT NOT NULL DEFAULT '',
+    advisory_classification_json TEXT NULL,
+    linked_analysis_id INTEGER NULL,
+    linked_plan_id TEXT NULL,
+    linked_sprint_id INTEGER NULL,
+    source_reference TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (linked_analysis_id) REFERENCES task_analyses(id) ON DELETE SET NULL,
+    FOREIGN KEY (linked_plan_id) REFERENCES agent_plans(plan_id) ON DELETE SET NULL,
+    FOREIGN KEY (linked_sprint_id) REFERENCES sprints(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS task_checklist_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    contract_id TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    item_order INTEGER NOT NULL DEFAULT 0,
+    title TEXT NOT NULL,
+    actor_type TEXT NOT NULL DEFAULT 'user',
+    depends_on_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'pending',
+    evidence TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    UNIQUE(contract_id, item_id),
+    FOREIGN KEY (contract_id) REFERENCES task_contracts(contract_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_task_contracts_updated ON task_contracts(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_task_contracts_status ON task_contracts(execution_status);
+CREATE INDEX IF NOT EXISTS idx_task_checklist_contract ON task_checklist_items(contract_id, item_order);
+

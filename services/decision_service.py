@@ -277,9 +277,12 @@ class DecisionService:
                 "instructions": "Which DoneSprint registered tool (if any) would directly help most?",
                 "criteria": {
                     "generate_interview_questions": "Practice interview questions and answers",
+                    "build_interview_package": "Complete interview prep bundle (tech + HR Q&A, schedule, drill)",
                     "create_project_readme": "Structured project README.md file",
                     "create_study_plan": "Day-by-day personalized study/revision plan",
                     "create_action_guide": "Refinement guide, outline, checklist, or rewrite draft for resumes, assignments, reports, or essays",
+                    "create_document": "Structured downloadable notes, meeting summary, checklist, or action plan",
+                    "create_schedule_plan": "Time-blocked schedule with downloadable .ics calendar file",
                     "none": "No generator tool directly fits; focus sprint guidance is better",
                 },
             },

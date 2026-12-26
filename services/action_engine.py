@@ -1,10 +1,13 @@
 """Feature 3: Controlled, Extensible AI Action Execution Engine.
 
-Supports four validated, safe actions:
+Supports seven validated, safe deliverable actions:
   1. generate_interview_questions
   2. create_project_readme
   3. create_study_plan
   4. create_action_guide
+  5. create_document
+  6. build_interview_package
+  7. create_schedule_plan
 
 Safety guarantees:
   - Unknown or unsafe action names are strictly rejected.
@@ -30,8 +33,11 @@ from services.models import (
     ActionProposal,
     ActionProposalLLMOutput,
     DocumentActionGuideInput,
+    DocumentCreatorInput,
+    InterviewPackageInput,
     InterviewQuestionsInput,
     ProjectReadmeInput,
+    SchedulePlanInput,
     StudyPlanInput,
 )
 from services.sarvam_client import SarvamClientService, get_sarvam_client, load_prompt
@@ -112,6 +118,47 @@ ACTION_REGISTRY: dict[str, ActionToolSpec] = {
             "Do NOT fabricate credentials, metrics, dates, or experience not provided in the inputs; use clear `[placeholder]` markers where the user must supply a real number."
         ),
     ),
+    "create_document": ActionToolSpec(
+        name="create_document",
+        display_name="Create Structured Document",
+        description="Generates a ready-to-download Markdown document such as study notes, a project plan, meeting summary, checklist, or action plan.",
+        input_schema=DocumentCreatorInput,
+        prompt_instruction=(
+            "Create a clean, structured, ready-to-download Markdown document matching `doc_kind` and `objective`:\n"
+            "1. Concise Header & Purpose.\n"
+            "2. Well-organized body sections using headings, bullets, or tables suited to the doc_kind.\n"
+            "3. Concrete Action Items / Checkboxes (`- [ ] ...`).\n"
+            "4. Next 15-Minute Immediate Step.\n"
+            "Do NOT include secrets, fake citations, or unfinished TODO/TBD stubs."
+        ),
+    ),
+    "build_interview_package": ActionToolSpec(
+        name="build_interview_package",
+        display_name="Build Interview Prep Package",
+        description="Creates an all-in-one verified interview package: Technical & HR questions, answer guidance, time-boxed prep schedule, and a 15-minute starter drill.",
+        input_schema=InterviewPackageInput,
+        prompt_instruction=(
+            "Create an end-to-end Markdown Interview Preparation Package tailored to `target_role` and `hours_until_interview`:\n"
+            "1. Target Role Brief & Readiness Definition of Done.\n"
+            "2. Time-Boxed Preparation Schedule table fitting strictly inside `hours_until_interview`.\n"
+            "3. Technical Questions with concise 'Strong Answer Guidance' bullets.\n"
+            "4. HR / Behavioral Questions (STAR prompt + what interviewers listen for).\n"
+            "5. First 15-Minute Practice Drill so the user starts speaking answers immediately."
+        ),
+    ),
+    "create_schedule_plan": ActionToolSpec(
+        name="create_schedule_plan",
+        display_name="Create Schedule Plan (+ .ics)",
+        description="Builds a realistic time-blocked schedule document AND exports a downloadable RFC-5545 .ics calendar file (zero external calendar changes).",
+        input_schema=SchedulePlanInput,
+        prompt_instruction=(
+            "Create a realistic, time-boxed Markdown execution schedule matching `tasks_to_schedule`, `days`, and `block_minutes`:\n"
+            "1. Schedule Overview (start date, daily start time, focus block length, short breaks).\n"
+            "2. Markdown Table: Day | Time Slot | Focus Block | Done Criteria.\n"
+            "3. Buffer / Contingency note if a block slips.\n"
+            "4. Immediate First Block to start right now."
+        ),
+    ),
 }
 
 
@@ -130,10 +177,16 @@ def sanitize_filename(raw_name: str, fallback_prefix: str = "donesprint_output")
 def recommend_action_for_task(task_text: str) -> str:
     """Lightweight deterministic heuristic to suggest an action tool without burning API credits."""
     low = (task_text or "").lower()
+    if any(k in low for k in ("interview tomorrow", "prepare for interview", "interview package", "full interview")):
+        return "build_interview_package"
     if any(k in low for k in ("interview", "mock interview", "coding round", "hr question", "resume q")):
         return "generate_interview_questions"
+    if any(k in low for k in ("schedule", "timetable", "calendar", "time-block", "time block")):
+        return "create_schedule_plan"
     if any(k in low for k in ("resume", "cv", "assignment", "essay", "report", "sop", "cover letter", "proposal")):
         return "create_action_guide"
+    if any(k in low for k in ("meeting summary", "study notes", "checklist", "action plan")):
+        return "create_document"
     if any(k in low for k in ("readme", "documentation", "github repo", "portfolio", "college project", "app docs")):
         return "create_project_readme"
     if any(k in low for k in ("study", "exam", "chapter", "revise", "syllabus", "learn ", "prepare for")):
@@ -255,6 +308,23 @@ class ActionEngineService:
 
         target_path.write_text(final_content + "\n", encoding="utf-8")
 
+        companion_files: list[str] = []
+        if proposal.action_type == "create_schedule_plan" and proposal.input_payload.get("export_ics", True):
+            from services.workspace_tools import build_ics_calendar
+
+            ics_content, _ = build_ics_calendar(
+                str(proposal.input_payload.get("goal_title") or proposal.title),
+                str(proposal.input_payload.get("tasks_to_schedule") or ""),
+                start_date=str(proposal.input_payload.get("start_date") or ""),
+                daily_start_time=str(proposal.input_payload.get("daily_start_time") or "09:00"),
+                block_minutes=int(proposal.input_payload.get("block_minutes") or 45),
+                days=int(proposal.input_payload.get("days") or 2),
+            )
+            ics_path = target_path.with_suffix(".ics").resolve()
+            if root_resolved in ics_path.parents:
+                ics_path.write_text(ics_content, encoding="utf-8")
+                companion_files.append(str(ics_path))
+
         record_id = self.db.execute(
             """
             INSERT INTO generated_actions (
@@ -281,6 +351,7 @@ class ActionEngineService:
                 "content_markdown": final_content,
                 "approved": True,
                 "saved_path": str(target_path),
+                "companion_files": companion_files,
                 "record_id": record_id,
             }
         )

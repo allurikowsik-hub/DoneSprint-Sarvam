@@ -146,11 +146,22 @@ class Database:
             ORDER BY calls DESC
             """
         )
+        chat_totals = self.fetch_one(
+            """
+            SELECT
+                COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+                COALESCE(SUM(completion_tokens), 0) AS completion_tokens
+            FROM api_usage_logs
+            WHERE model LIKE 'sarvam-105b%'
+            """
+        ) or {}
+        chat_prompt = int(chat_totals.get("prompt_tokens", 0))
+        chat_completion = int(chat_totals.get("completion_tokens", 0))
         prompt_tokens = int(totals.get("prompt_tokens", 0))
         completion_tokens = int(totals.get("completion_tokens", 0))
-        # Published Sarvam 105B introductory rates: ₹10/1M input, ₹25/1M output
+        # Published Sarvam 105B introductory rates apply ONLY to 105B chat tokens (not STT/TTS/Translate/Vision/Embeddings/Prism)
         estimated_cost_inr = round(
-            (prompt_tokens / 1_000_000.0) * 10.0 + (completion_tokens / 1_000_000.0) * 25.0,
+            (chat_prompt / 1_000_000.0) * 10.0 + (chat_completion / 1_000_000.0) * 25.0,
             4,
         )
         return {
@@ -161,6 +172,7 @@ class Database:
             "completion_tokens": completion_tokens,
             "total_tokens": int(totals.get("total_tokens", 0)),
             "estimated_cost_inr": estimated_cost_inr,
+            "cost_scope": "sarvam-105b chat tokens only",
             "avg_latency_ms": round(float(totals.get("avg_latency_ms", 0.0)), 1),
             "by_feature": by_feature,
         }

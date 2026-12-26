@@ -34,6 +34,9 @@ ActionToolName = Literal[
     "create_project_readme",
     "create_study_plan",
     "create_action_guide",
+    "create_document",
+    "build_interview_package",
+    "create_schedule_plan",
     "none",
 ]
 
@@ -123,7 +126,16 @@ class TaskAnalysisResult(BaseModel):
     @classmethod
     def _clean_tool(cls, v: object) -> str:
         s = str(v).strip().lower()
-        allowed = {"generate_interview_questions", "create_project_readme", "create_study_plan", "create_action_guide", "none"}
+        allowed = {
+            "generate_interview_questions",
+            "create_project_readme",
+            "create_study_plan",
+            "create_action_guide",
+            "create_document",
+            "build_interview_package",
+            "create_schedule_plan",
+            "none",
+        }
         return s if s in allowed else "none"
 
     @field_validator("confidence_level", mode="before")
@@ -221,6 +233,40 @@ class DocumentActionGuideInput(BaseModel):
     ] = "General Document"
 
 
+class DocumentCreatorInput(BaseModel):
+    title: str = Field(..., min_length=2, max_length=200)
+    doc_kind: Literal[
+        "Study Notes",
+        "Project Plan",
+        "Meeting Summary",
+        "Checklist",
+        "Action Plan",
+        "General Notes",
+    ] = "Action Plan"
+    objective: str = Field(..., min_length=5, max_length=800)
+    source_points: str = Field(default="", max_length=2000)
+    audience: str = Field(default="", max_length=200)
+
+
+class InterviewPackageInput(BaseModel):
+    target_role: str = Field(..., min_length=2, max_length=200)
+    experience_level: Literal["Beginner", "Intermediate", "Senior"] = "Intermediate"
+    hours_until_interview: int = Field(default=18, ge=1, le=336)
+    tech_focus: str = Field(default="", max_length=600)
+    background_summary: str = Field(default="", max_length=1000)
+    question_count: int = Field(default=8, ge=4, le=18)
+
+
+class SchedulePlanInput(BaseModel):
+    goal_title: str = Field(..., min_length=2, max_length=200)
+    tasks_to_schedule: str = Field(..., min_length=5, max_length=1500)
+    start_date: str = Field(default="", max_length=20, description="YYYY-MM-DD (defaults to today/tomorrow)")
+    daily_start_time: str = Field(default="09:00", max_length=10, description="HH:MM 24h local time")
+    block_minutes: int = Field(default=45, ge=15, le=180)
+    days: int = Field(default=2, ge=1, le=14)
+    export_ics: bool = Field(default=True, description="Also write a downloadable RFC-5545 .ics calendar file")
+
+
 class ActionProposalLLMOutput(BaseModel):
     title: str = Field(..., min_length=3, max_length=200)
     explanation: str = Field(..., min_length=5, max_length=600)
@@ -235,6 +281,9 @@ class ActionProposal(BaseModel):
         "create_project_readme",
         "create_study_plan",
         "create_action_guide",
+        "create_document",
+        "build_interview_package",
+        "create_schedule_plan",
     ]
     title: str
     explanation: str
@@ -243,6 +292,7 @@ class ActionProposal(BaseModel):
     input_payload: dict
     approved: bool = False
     saved_path: Optional[str] = None
+    companion_files: list[str] = Field(default_factory=list)
     record_id: Optional[int] = None
 
 
@@ -270,3 +320,98 @@ class InsightsAIReport(BaseModel):
     patterns_detected: list[str] = Field(default_factory=list, max_length=6)
     actionable_adjustments: list[str] = Field(default_factory=list, max_length=6)
     recommended_next_experiment: str = Field(..., min_length=5, max_length=400)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Milestone B: Unified Task Outcome Contract & Execution Result Schemas
+# ─────────────────────────────────────────────────────────────────────────────
+
+ContractStatus = Literal[
+    "planned",
+    "ready_for_approval",
+    "approved",
+    "executing",
+    "partially_completed",
+    "verified_completed",
+    "failed",
+    "requires_user_action",
+]
+
+ActionExecutionStatus = Literal[
+    "planned",
+    "ready_for_approval",
+    "approved",
+    "executing",
+    "partially_completed",
+    "verified_completed",
+    "failed",
+    "requires_user_action",
+    "rejected",
+    "skipped",
+]
+
+ActorType = Literal["agent", "user"]
+ChecklistItemStatus = Literal["pending", "in_progress", "completed", "blocked"]
+
+
+class ExecutionActionRecord(BaseModel):
+    """Auditable execution result returned for every agent or user action."""
+
+    action_id: str = Field(..., min_length=1, max_length=60)
+    tool_name: str = Field(..., min_length=1, max_length=80)
+    actor_type: ActorType = "agent"
+    status: ActionExecutionStatus = "planned"
+    started_at: Optional[str] = None
+    completed_at: Optional[str] = None
+    output_reference: Optional[str] = None
+    verification_status: Literal["not_checked", "passed", "failed", "unverifiable"] = "not_checked"
+    verification_evidence: list[str] = Field(default_factory=list)
+    error_message: Optional[str] = None
+
+
+class ChecklistItem(BaseModel):
+    """Actionable step tracked inside a TaskOutcomeContract (agent or user owned)."""
+
+    item_id: str = Field(..., min_length=1, max_length=60)
+    title: str = Field(..., min_length=2, max_length=240)
+    actor_type: ActorType = "user"
+    depends_on: list[str] = Field(default_factory=list)
+    status: ChecklistItemStatus = "pending"
+    evidence: str = Field(default="", max_length=600)
+    updated_at: Optional[str] = None
+
+
+class TaskOutcomeContract(BaseModel):
+    """Single source of truth connecting understanding, execution, verification, and completion."""
+
+    contract_id: str = Field(..., min_length=4, max_length=40)
+    task_title: str = Field(..., min_length=3, max_length=200)
+    original_instruction: str = Field(..., min_length=3, max_length=2000)
+    desired_outcome: str = Field(..., min_length=3, max_length=600)
+    blocker_category: str = Field(default="Unknown or other", max_length=60)
+    definition_of_done: str = Field(..., min_length=5, max_length=600)
+    missing_information: list[str] = Field(default_factory=list)
+    first_action: str = Field(default="", max_length=400)
+    required_actions: list[str] = Field(default_factory=list)
+    dependencies: dict[str, list[str]] = Field(default_factory=dict)
+    selected_tools: list[str] = Field(default_factory=list)
+    approval_requirements: list[str] = Field(default_factory=list)
+    execution_status: ContractStatus = "planned"
+    generated_artifacts: list[dict[str, str]] = Field(default_factory=list)
+    verification_checks: list[dict[str, object]] = Field(default_factory=list)
+    execution_records: list[ExecutionActionRecord] = Field(default_factory=list)
+    checklist_items: list[ChecklistItem] = Field(default_factory=list)
+    final_outcome: str = Field(default="", max_length=800)
+    advisory_outcome_classification: Optional[dict[str, object]] = None
+    linked_analysis_id: Optional[int] = None
+    linked_plan_id: Optional[str] = None
+    linked_sprint_id: Optional[int] = None
+    source_reference: str = Field(default="", max_length=240)
+    created_at: str
+    updated_at: str
+
+    @field_validator("blocker_category", mode="before")
+    @classmethod
+    def _clean_blocker_cat(cls, v: object) -> str:
+        return normalize_blocker(str(v or ""))
+

@@ -19,7 +19,7 @@ Built with **Python 3.12, Streamlit, Sarvam AI (`sarvamai 0.1.52`), Pydantic, Pl
 | Text-to-Speech (Voice Assistant) | `bulbul:v4-flash` | Text to Speech REST (≤ 2,500 chars) | `services/voice_service.py` |
 | Conversational & Code-Mixed Translation | `mayura:v1` | Translate REST (11 langs, ≤ 1,000 chars) | `services/translation_service.py` |
 | Formal All-India Translation | `sarvam-translate:v1` | Translate REST (23 langs, ≤ 2,000 chars) | `services/translation_service.py` |
-| Document AI (Parse & Extract) | `sarvam-vision` | Document AI Async Jobs | `services/document_service.py` |
+| Document AI (Parse & Extract) | `sarvam-vision-v1` | Document AI Async Jobs | `services/document_service.py` |
 | Semantic Long-Term Memory | `embeddinggemma-2` | Token Factory `/v2/embeddings` (768-dim) | `services/embedding_service.py` |
 | Typed Routing & Quality Decisions | `sarvam-prism` | Decisions API `/v2/systemone` | `services/decision_service.py` |
 
@@ -27,23 +27,32 @@ Built with **Python 3.12, Streamlit, Sarvam AI (`sarvamai 0.1.52`), Pydantic, Pl
 
 ## Key Capabilities
 
-1. **Multimodal Task Intake (Voice, Document & Text)**
-   - **Saaras v4 Voice Input (Milestone 10):** Record or upload short clips (≤ 30s) in Telugu, English, Hindi, and code-mixed speech with 5 output modes (`codemix`, `transcribe`, `translate`, `translit`, `verbatim`), auto language detection, and editable transcript review before submission.
-   - **Sarvam Vision Document Intelligence (Milestone 13):** Upload PDF, PNG, or JPEG documents (validated by MIME type + magic bytes), submit async Parse or Extract jobs, poll with bounded timeouts, inspect extracted text/JSON, and explicitly confirm derived task prompts before acting.
-   - **Mayura & Sarvam Translate (Milestone 12):** Translate task drafts, analyses, agent plan display prose, coach replies, and productivity insights across 22 Indian languages + English while preserving original text, numerals, dates, tool names, and execution JSON untouched.
-2. **AI Task Understanding, Procrastination Engine & Prism Triage**
-   - Diagnoses friction across 8 canonical blocker categories (*Lack of clarity, Overwhelming task, Distraction, Fear of failure, Low motivation, Poor time management, Resource gap, Unknown or other*) with a `< 3 min` first action and measurable success criteria.
-   - **Sarvam Prism Triage (Milestone 15):** Calibrated typed decisions (`noul`, `choice`, `score`) for task category, tool routing, modality, ambiguity, risk, and clarification need — strictly advisory, never bypassing explicit user approvals.
-3. **Controlled Multi-Step Execution Agent (Milestones 5 & 8)**
-   - Central allowlist [`ToolRegistry`](services/tool_registry.py) (`generate_interview_questions`, `create_project_readme`, `create_study_plan`) with Kahn's DAG topological sort, explicit approval gates, SHA-256 duplicate-execution protection, bounded transient retries, hardened structural verification, and Prism plan quality/risk scoring.
+1. **5-Question Execution Workspace (`Overview`)**
+   - Unified landing workspace answering: **What am I trying to finish? Why am I stuck? What is DoneSprint doing? What needs my approval? What has actually been completed?**
+   - Inline text, example chips, **Saaras v4 Voice** and **Sarvam Vision Document** toggles, persistent **Task Outcome Contracts** (`task_contracts` + `task_checklist_items`), staged **content-level preview approval**, inline artifact preview & downloads (`.md` + `.ics`), and an interactive **User Checklist Executor** with evidence notes.
+2. **Multimodal Task Intake (Voice, Document & Text)**
+   - **Saaras v4 Voice Input:** Record or upload short clips (≤ 30s) in Telugu, English, Hindi, and code-mixed speech with 5 output modes (`codemix`, `transcribe`, `translate`, `translit`, `verbatim`), auto language detection, and editable transcript review before submission.
+   - **Sarvam Vision Document Intelligence:** Upload PDF, PNG, or JPEG documents (validated by MIME type + magic bytes), submit async Parse or Extract jobs, fetch ZIP/JSON results (`pages[].blocks[]` fallback), turn parsed content into an actionable brief + recommended tools, and require explicit confirmation before executing plans.
+   - **Mayura & Sarvam Translate:** Translate task drafts, analyses, agent plan display prose, coach replies, and productivity insights across 22 Indian languages + English while preserving original text, numerals, dates, tool names, and execution JSON untouched.
+3. **Controlled Multi-Step Execution Agent & Expanded Tool Registry**
+   - **7 registered deliverable tools** in [`ToolRegistry`](services/tool_registry.py) (all Pydantic-validated, approval-gated, with real structural verifiers):
+     1. `build_interview_package` (flagship tech + HR Q&A, answer guidance, time-boxed prep schedule, 15-min drill)
+     2. `create_schedule_plan` (time-blocked Markdown schedule **+ downloadable RFC-5545 `.ics` calendar file**)
+     3. `create_document` (structured notes, project plan, meeting summary, checklist, action plan)
+     4. `create_action_guide` (resume refinement, career narratives, assignment outlines, reports, essays)
+     5. `generate_interview_questions`
+     6. `create_project_readme`
+     7. `create_study_plan`
+   - **3 bounded local execution tools** in [`services/workspace_tools.py`](services/workspace_tools.py): `ChecklistExecutorService` (dependency-enforced progress + evidence), `ProjectCompletionAssistant` (read-only authorized workspace scan + approval-gated write without silent overwrites), and `FileOrganizerService` (preview-first, zero delete, no overwrite, verified moves).
+   - Hard honesty invariants: unverified outputs never become `verified_completed`; completed agent steps with open user steps report `requires_user_action`; upstream rejections propagate to dependent steps honestly.
 4. **15-Minute Focus Sprint, Bulbul Voice Coach & Accountability**
    - Deterministic local wall-clock timer (`Start / Pause / Resume / End Early / Auto-complete`, **0 AI calls** on ticks), interactive checklist, required completion reflection, live context-aware accountability coach, and **Manual Sprints (0 AI credits)**.
-   - **Bulbul v4 Flash Voice Assistant (Milestone 11):** On-demand `🔊 Listen` playback and download with SHA-256 disk caching (`data/tts_cache/`) for Task Analysis summaries, Agent Plans, Sprint Progress Reminders, Coach Replies, Completion Summaries, and Settings Voice Previews across 11 languages.
-5. **Persistent SQLite Memory & EmbeddingGemma 2 Semantic Search (Milestones 6 & 14)**
-   - Normalized SQLite schema (**17 tables**, WAL mode) tracking analyses, sprints, coach messages, multi-step agent plans, approvals, execution logs, voice interactions, translation logs, document uploads/extractions, semantic memories, AI decision logs, settings, and API usage telemetry.
-   - **EmbeddingGemma 2 (768-dim):** Batch incremental indexing with mandatory prefixes (`"title: none | text: "` and `"task: search result | query: "`), dedup via SHA-256 `content_hash`, cosine similarity search inside Sprint History, and hybrid memory injection with graceful deterministic fallback.
-6. **Productivity Intelligence & Usage Telemetry (Milestone 7)**
-   - Real Python/SQLite analytics (completed vs. abandoned, planned vs. actual duration chart, blocker & source success rates, agent verification rates) and grounded AI summaries, plus API call counts, token usage, latency, and estimated INR cost.
+   - **Bulbul v4 Flash Voice Assistant:** On-demand `🔊 Listen` playback and download with SHA-256 disk caching (`data/tts_cache/`) across 11 languages.
+5. **Persistent SQLite Memory & EmbeddingGemma 2 Semantic Search**
+   - Normalized SQLite schema (**19 tables**, WAL mode) tracking outcome contracts, checklist items, analyses, sprints, coach messages, multi-step agent plans, approvals, execution logs, voice interactions, translation logs, document uploads/extractions, semantic memories, AI decision logs, settings, and API usage telemetry.
+   - **EmbeddingGemma 2 (768-dim):** Incremental indexing with mandatory prefixes (`"title: none | text: "` and `"task: search result | query: "`), SHA-256 dedup, cosine similarity search, and graceful deterministic fallback.
+6. **Productivity Intelligence & Usage Telemetry**
+   - Real Python/SQLite analytics (completed vs. abandoned, planned vs. actual duration chart, blocker & source success rates, agent verification rates) and grounded AI summaries, plus API call counts, token usage, latency, and estimated INR cost (**scoped strictly to `sarvam-105b` chat tokens**).
 
 ---
 
@@ -54,40 +63,43 @@ DoneSprint/
 ├── app.py                              # Streamlit entrypoint
 ├── app/
 │   ├── __init__.py
-│   ├── ui.py                           # 7 workspace views & multimodal UI controls
+│   ├── workspace_ui.py                 # 5-Question Execution Workspace & artifact downloads
+│   ├── ui.py                           # Task Analysis, Action Center, Sprint, History, Insights, Settings
 │   ├── navigation.py                   # Dark SaaS sidebar, active sprint badge, API status
 │   └── state.py                        # Centralized session state & safe routing
 ├── services/
 │   ├── __init__.py
-│   ├── models.py                       # Shared Pydantic schemas & blocker normalization
+│   ├── models.py                       # Shared Pydantic schemas & TaskOutcomeContract
 │   ├── sarvam_client.py                # Single reusable Sarvam SDK & Token Factory gateway
-│   ├── speech_service.py               # M10: Saaras v4 STT (<= 30s REST, 5 modes)
-│   ├── voice_service.py                # M11: Bulbul v4 Flash TTS (11 langs, cached)
-│   ├── translation_service.py          # M12: Mayura & Sarvam Translate (23 langs, chunked)
-│   ├── document_service.py             # M13: Sarvam Vision Doc AI (async Parse/Extract)
-│   ├── embedding_service.py            # M14: EmbeddingGemma 2 semantic memory (768-dim)
-│   ├── decision_service.py             # M15: Sarvam Prism typed Decisions API
+│   ├── speech_service.py               # Saaras v4 STT (<= 30s REST, 5 modes)
+│   ├── voice_service.py                # Bulbul v4 Flash TTS (11 langs, cached)
+│   ├── translation_service.py          # Mayura & Sarvam Translate (23 langs, chunked)
+│   ├── document_service.py             # Sarvam Vision Doc AI (async Parse/Extract + brief)
+│   ├── embedding_service.py            # EmbeddingGemma 2 semantic memory (768-dim)
+│   ├── decision_service.py             # Sarvam Prism typed Decisions API (advisory only)
 │   ├── task_analyzer.py                # Memory-aware task understanding & analysis
 │   ├── procrastination_detector.py     # 8-category blocker engine & playbook
-│   ├── action_engine.py                # Safe deliverable generation & approval-gated save
+│   ├── action_engine.py                # 7 safe deliverable tools, ICS export & approval-gated save
 │   ├── tool_registry.py                # Central allowlist registry & hardened verifiers
-│   ├── agent_orchestrator.py           # Multi-step planner, DAG sort, retry, dedup, audit
+│   ├── workspace_tools.py              # Checklist Executor, Project Assistant & Safe File Organizer
+│   ├── agent_orchestrator.py           # Multi-step DAG planner, staged previews, contracts, audit
 │   ├── focus_sprint.py                 # Sprint planner + deterministic local timer
 │   ├── accountability_coach.py         # Live-context sprint coach with pacing alerts
-│   ├── history_service.py              # Persistent SQLite CRUD, logs & hybrid retrieval
+│   ├── history_service.py              # Persistent SQLite CRUD, contracts, logs & hybrid retrieval
 │   └── insights_service.py             # Real analytics + grounded AI synthesis
 ├── database/
 │   ├── __init__.py
-│   ├── db.py                           # SQLite WAL abstraction + estimated cost summary
-│   └── schema.sql                      # 17 normalized tables & indexes
+│   ├── db.py                           # SQLite WAL abstraction + scoped cost summary
+│   └── schema.sql                      # 19 normalized tables & indexes
 ├── prompts/                            # Externalized prompt templates (.txt)
 ├── assets/styles/theme.css             # Dark SaaS stylesheet
-├── generated/                          # Approved local Markdown outputs (gitignored)
-├── tests/                              # 82 automated pytest tests (0 API credits)
+├── generated/                          # Approved local Markdown & .ics outputs (gitignored)
+├── tests/                              # 99 automated pytest tests (0 API credits)
 ├── docs/
 │   ├── architecture.md
 │   └── development_progress.md
-├── .streamlit/config.toml              # Dark theme config
+├── .streamlit/config.toml              # Dark theme config (XSRF enabled)
+├── .devcontainer/devcontainer.json     # Python 3.12 devcontainer
 ├── .env.example                        # Safe model & credential template
 ├── .gitignore
 ├── requirements.txt
@@ -104,7 +116,7 @@ python3 -m venv .venv
 source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 cp .env.example .env        # Add your SARVAM_API_KEY inside .env
-pytest -v                   # 82 tests, 0 API credits
+pytest -v                   # 99 tests, 0 API credits
 streamlit run app.py
 ```
 
@@ -120,7 +132,7 @@ Open `http://localhost:8501` in your browser.
    - **Branch:** `main`
    - **Main file path:** `app.py`
    - **Python version:** `3.12`
-3. Under **Advanced settings → Secrets**, add your key and optional model overrides:
+3. Under **Advanced settings → Secrets**, add your single `SARVAM_API_KEY` (it works across all 8 Sarvam models) and optional model overrides:
    ```toml
    SARVAM_API_KEY = "your_actual_sarvam_api_key"
    SARVAM_MODEL = "sarvam-105b-conversations"
@@ -136,18 +148,18 @@ Open `http://localhost:8501` in your browser.
 
 ---
 
-## DoneSprint 2.0 Verification Snapshot
+## Verification Snapshot
 
-- **Automated tests:** `82 passed` (`pytest -v`, 0 API credits).
-- **Live Sarvam API checks:** Verified `sarvam-105b-conversations`, `saaras:v4`, `bulbul:v4-flash`, `mayura:v1`, `sarvam-translate:v1`, `embeddinggemma-2`, and `sarvam-prism` end-to-end.
-- **Note on `sarvam-vision` Doc AI:** Validated via mocked tests; `/doc-ai/v1/*` requires `api-subscription-key`, so run live PDF/PNG/JPEG tests locally or on Streamlit Community Cloud with your real `SARVAM_API_KEY`.
+- **Automated tests:** `99 passed` (`pytest -v`, mocked, 0 API credits) — covers contracts, content-level approvals, all 7 tool verifiers, `.ics` export, Checklist Executor, Project Completion Assistant, Safe File Organizer, flagship E2E interview demo, rejection propagation, and all multimodal service validations.
+- **Verified locally with live API calls:** `sarvam-105b-conversations` (`task_analysis`, `sprint_plan`, `accountability_coach`, `action_generate_interview_questions`) and `saaras:v4` (`speech_to_text`, 5/5 ok in local DB).
+- **Verified on mocked tests (live Cloud re-verification recommended):** `bulbul:v4-flash`, `mayura:v1`, `sarvam-translate:v1` (not yet end-to-end verified across all 23 languages), `embeddinggemma-2`, `sarvam-prism`, and `sarvam-vision-v1` (Parse job confirmed completed on Cloud prior to `df98b82` ZIP/blocks fix; re-test full Parse → Understand → Plan flow on Cloud after deploy).
+- **Not implemented / excluded:** Sarvam Dictate, Voice Agents, Content Studio, and Cowork (no verified public SDK workflow in `sarvamai 0.1.52`).
 
 ---
 
 ## 3-Minute Hackathon Demo Workflow
 
-1. **Overview (0:00–0:20):** Highlight *"Stop planning. Start finishing."*, honest real KPIs, and **`Sarvam AI Ready`** status.
-2. **Voice + Prism Triage + Task Analysis (0:20–1:00):** Speak a Telugu-English code-mixed task via **Saaras v4**, edit/confirm the transcript, click **`⚡ Triage (Prism)`** to show calibrated category/tool/clarification probabilities, then run **Analyze Task** and click **`🔊 Listen to Summary`** (**Bulbul v4 Flash**).
-3. **Multilingual Agent Plan (1:00–1:45):** In **AI Action Center → Multi-Step Agent Plan**, create a plan, score it with **`⚡ Score Plan Quality & Risk (Prism)`**, optionally translate display prose (showing tool names & JSON args stay untouched), explicitly approve steps, click **`▶ Execute & Verify`**, and inspect verification checks.
-4. **15-Minute Focus Sprint + Live Coach (1:45–2:25):** Start the local timer, check off a step (0 AI calls), message the **Accountability Coach**, play back **`🔊 Hear Coach Reply`**, and finish with **Reflect & Save**.
-5. **Semantic Memory & Insights (2:25–3:00):** Open **Sprint History → Semantic Long-Term Memory**, click **Index / Sync Memory**, search past tasks by meaning (**EmbeddingGemma 2**), then show **Productivity Insights** and **Settings** audit logs + usage telemetry.
+1. **Execution Workspace (0:00–0:35):** On `Overview`, click *"I have an interview tomorrow, but I haven't started preparing."* (or dictate it via **Saaras v4**) and hit **`Diagnose & Build Plan →`**. Walk through Q1 (measurable Definition of Done), Q2 (blocker + **`🔊 Listen to Next Action`** via **Bulbul v4 Flash**).
+2. **Content-Level Approval & Execution (0:35–1:30):** Use **`Draft Preview (step_1)`** to inspect the `build_interview_package` output *before* writing to disk, approve it, then approve & execute `create_schedule_plan` to generate **both `.md` and downloadable `.ics`**. Inspect the real `PASS` verification checks.
+3. **Honest Accountability & Checklist (1:30–2:10):** Point out status is honestly **`REQUIRES YOUR ACTION`** (not falsely "completed") while user practice steps remain open. Mark each step done with evidence notes → status flips to **`VERIFIED COMPLETED`**, then run **`⚡ Advisory Outcome Check (Prism)`**.
+4. **Focus Sprint, Memory & Insights (2:10–3:00):** Briefly show the 15-minute **Focus Sprint** local timer + live coach, **Sprint History** semantic search (**EmbeddingGemma 2**), and **Settings** scoped telemetry & audit logs.

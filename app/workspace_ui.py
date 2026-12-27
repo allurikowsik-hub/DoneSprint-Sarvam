@@ -287,14 +287,23 @@ def render_execution_workspace(
                         except Exception:
                             pass
 
+                    route = orchestrator.evaluate_task_route(
+                        cleaned,
+                        suggested_tool=analysis.suggested_action_tool,
+                        extra_context=f"Detected blocker: {analysis.detected_blocker}. {src_ref}".strip(),
+                    )
+                    st.session_state["last_task_route"] = route.model_dump()
+
                     plan: Optional[AgentPlan] = None
-                    if analysis.suggested_action_tool != "none":
+                    if route.can_generate_plan:
                         with st.spinner("2/2 Selecting registered tools & building execution plan…"):
                             plan = orchestrator.create_plan(
                                 goal=cleaned,
                                 extra_context=f"Detected blocker: {analysis.detected_blocker}. {src_ref}".strip(),
                             )
                             st.session_state["agent_plan"] = plan.model_dump()
+                    else:
+                        st.session_state["agent_plan"] = None
 
                     contract = orchestrator.build_outcome_contract(
                         task_title=analysis.task_summary[:120],
@@ -428,22 +437,45 @@ def render_execution_workspace(
             '<div class="ds-card-title" style="margin-top:10px;">3 &amp; 4 · Execution Plan &amp; Approvals</div>',
             unsafe_allow_html=True,
         )
+        route_info = orchestrator.evaluate_task_route(
+            contract.original_instruction,
+            suggested_tool=(st.session_state.get("last_analysis") or {}).get("suggested_action_tool"),
+            extra_context=contract.source_reference or "",
+        )
         if plan is None:
-            st.info(
-                "No automated deliverable tool was attached to this contract yet. "
-                "Generate one below or jump straight into a 15-minute Focus Sprint."
-            )
+            if route_info.category == "UNAVAILABLE_CAPABILITY":
+                st.warning(f"**Route: {route_info.category}** — {route_info.reason}")
+                if route_info.clarification_questions:
+                    for q in route_info.clarification_questions:
+                        st.markdown(f"- **Clarify:** {q}")
+                st.info(f"**Concrete next step:** {route_info.concrete_next_step}")
+            else:
+                st.info(
+                    f"**Route: {route_info.category}** — {route_info.reason} "
+                    "Generate the multi-step plan below or jump into a 15-minute Focus Sprint."
+                )
             np1, np2 = st.columns(2)
-            if np1.button("Generate Multi-Step Agent Plan", type="primary", use_container_width=True, key="ov_gen_plan_now"):
-                with st.spinner("Matching registered tools & building execution plan…"):
-                    try:
-                        new_plan = orchestrator.create_plan(goal=contract.original_instruction)
-                        contract = orchestrator.sync_contract_with_plan(contract, new_plan)
-                        st.session_state["agent_plan"] = new_plan.model_dump()
-                        st.session_state["active_contract"] = contract.model_dump()
-                        st.rerun()
-                    except (OrchestrationError, SarvamServiceError) as exc:
-                        st.error(str(exc))
+            if route_info.can_generate_plan:
+                if np1.button("Generate Multi-Step Agent Plan", type="primary", use_container_width=True, key="ov_gen_plan_now"):
+                    with st.spinner("Matching registered tools & building execution plan…"):
+                        try:
+                            new_plan = orchestrator.create_plan(
+                                goal=contract.original_instruction,
+                                extra_context=contract.source_reference or "",
+                            )
+                            contract = orchestrator.sync_contract_with_plan(contract, new_plan)
+                            st.session_state["agent_plan"] = new_plan.model_dump()
+                            st.session_state["active_contract"] = contract.model_dump()
+                            st.rerun()
+                        except (OrchestrationError, SarvamServiceError) as exc:
+                            st.error(str(exc))
+            else:
+                np1.button(
+                    "Agent Plan Unavailable (Clarify or Use Sprint)",
+                    disabled=True,
+                    use_container_width=True,
+                    key="ov_gen_plan_disabled",
+                )
             if np2.button("Launch 15-Min Focus Sprint →", use_container_width=True, key="ov_contract_to_sprint"):
                 st.session_state["sprint_prefill_task"] = contract.original_instruction
                 st.session_state["sprint_prefill_blocker"] = contract.blocker_category
@@ -451,6 +483,9 @@ def render_execution_workspace(
                 navigate_to("Focus Sprint")
                 st.rerun()
         else:
+            st.caption(
+                f"Execution route: {route_info.category} — {route_info.reason}"
+            )
             for step in plan.steps:
                 deps_txt = ", ".join(step.depends_on) if step.depends_on else "None"
                 st.markdown(

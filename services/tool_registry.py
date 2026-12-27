@@ -11,6 +11,7 @@ instead of duplicating definitions. Every tool exposes:
 from __future__ import annotations
 
 import json
+import os
 import re
 import uuid
 from dataclasses import dataclass
@@ -623,9 +624,24 @@ def _deliverable_execute_adapter(tool_name: str, args: dict[str, Any], ctx: dict
     )
 
 
-def _audit_preview_adapter(_tool_name: str, args: dict[str, Any], _ctx: dict[str, Any]) -> ToolExecutionOutput:
+def _ensure_host_workspace_allowed(ctx: dict[str, Any], _args: dict[str, Any]) -> None:
+    """Prevent arbitrary server-local path access in multi-user Supabase Cloud mode."""
+    from database.db import get_db
+
+    eng = ctx.get("action_engine")
+    db = getattr(eng, "db", None) or get_db()
+    if db is not None and getattr(db, "is_supabase_mode", False):
+        if os.getenv("DONESPRINT_ALLOW_LOCAL_DEV", "").strip().lower() != "true":
+            raise ToolRegistryError(
+                "Host filesystem workspace access is disabled in multi-user Cloud mode for tenant isolation. "
+                "Upload files via Document AI or run DoneSprint locally for host-directory tools."
+            )
+
+
+def _audit_preview_adapter(_tool_name: str, args: dict[str, Any], ctx: dict[str, Any]) -> ToolExecutionOutput:
     from services.workspace_tools import WorkspaceToolError, validate_authorized_workspace
 
+    _ensure_host_workspace_allowed(ctx, args)
     try:
         ws = validate_authorized_workspace(args["workspace_dir"])
     except WorkspaceToolError as exc:
@@ -657,6 +673,7 @@ def _audit_preview_adapter(_tool_name: str, args: dict[str, Any], _ctx: dict[str
 def _audit_execute_adapter(_tool_name: str, args: dict[str, Any], ctx: dict[str, Any]) -> ToolExecutionOutput:
     from services.workspace_tools import ProjectCompletionAssistant, WorkspaceToolError, format_project_audit_markdown
 
+    _ensure_host_workspace_allowed(ctx, args)
     engine = ctx["action_engine"]
     assistant = ProjectCompletionAssistant()
     try:
@@ -698,9 +715,10 @@ def _audit_execute_adapter(_tool_name: str, args: dict[str, Any], ctx: dict[str,
     )
 
 
-def _organizer_preview_adapter(_tool_name: str, args: dict[str, Any], _ctx: dict[str, Any]) -> ToolExecutionOutput:
+def _organizer_preview_adapter(_tool_name: str, args: dict[str, Any], ctx: dict[str, Any]) -> ToolExecutionOutput:
     from services.workspace_tools import FileOrganizerService, WorkspaceToolError, format_organization_preview_markdown
 
+    _ensure_host_workspace_allowed(ctx, args)
     org = FileOrganizerService()
     try:
         plan = org.preview_organization(args["workspace_dir"], allowed_root=args.get("allowed_root"))
@@ -731,6 +749,7 @@ def _organizer_execute_adapter(_tool_name: str, args: dict[str, Any], ctx: dict[
         format_organization_result_markdown,
     )
 
+    _ensure_host_workspace_allowed(ctx, args)
     engine = ctx["action_engine"]
     org = FileOrganizerService()
     staged_plan_raw = args.get("_organization_plan")

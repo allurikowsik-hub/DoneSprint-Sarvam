@@ -272,8 +272,27 @@ class SarvamClientService:
             timeout=timeout if timeout is not None else self.timeout,
         )
         if resp.status_code >= 400:
+            detail = ""
+            try:
+                err_payload = resp.json()
+                if isinstance(err_payload, dict):
+                    inner = err_payload.get("error") if isinstance(err_payload.get("error"), dict) else {}
+                    parts = [
+                        str(err_payload.get("code") or inner.get("code") or "").strip(),
+                        str(
+                            err_payload.get("message")
+                            or err_payload.get("detail")
+                            or inner.get("message")
+                            or ""
+                        ).strip(),
+                    ]
+                    detail = " — ".join(p for p in parts if p)
+            except Exception:
+                detail = (resp.text or "").strip()[:180]
             err = Exception(f"Token Factory HTTP {resp.status_code}")
             err.status_code = resp.status_code  # type: ignore[attr-defined]
+            if detail:
+                err.body = detail[:220]  # type: ignore[attr-defined]
             raise err
         data = resp.json()
         if not isinstance(data, dict):

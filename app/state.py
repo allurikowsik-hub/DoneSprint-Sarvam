@@ -68,7 +68,17 @@ _DYNAMIC_WIDGET_PREFIXES: tuple[str, ...] = (
     "sp_",
     "sb_",
     "ta_",
+    "bd_",
     "his_",
+    "hist_",
+    "sem_",
+    "fs_",
+    "agent_",
+    "tr_",
+    "tts_",
+    "pkg_",
+    "prism_",
+    "coach_chip_",
     "ins_",
     "set_",
     "voice_",
@@ -95,6 +105,8 @@ def reset_user_session_state(*, preserve_auth: bool = True) -> None:
         st.session_state.pop(key, None)
     for k in list(st.session_state.keys()):
         if isinstance(k, str) and k.startswith(_DYNAMIC_WIDGET_PREFIXES):
+            st.session_state.pop(k, None)
+        elif not preserve_auth and isinstance(k, str) and k.startswith(("auth_in_", "auth_up_", "auth_rst_")):
             st.session_state.pop(k, None)
     st.session_state["current_page"] = "Overview"
     st.session_state["pending_nav_page"] = None

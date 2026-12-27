@@ -1316,6 +1316,19 @@ def _render_agent_plan_tab(engine: ActionEngineService) -> None:
     for step in plan.steps:
         badge = _step_status_badge_html(step.status)
         deps_txt = ", ".join(step.depends_on) if step.depends_on else "None"
+        side_effect_desc = (
+            "workspace file move (approval required)"
+            if step.tool_name == "organize_workspace_files"
+            else (
+                "workspace read + report save (approval required)"
+                if step.tool_name == "audit_project_workspace"
+                else (
+                    "checklist persistence (approval required)"
+                    if step.tool_name == "execute_checklist"
+                    else "file save (approval required)"
+                )
+            )
+        )
         st.markdown(
             f"""
             <div class="ds-card" style="padding:14px 16px;margin-bottom:8px;">
@@ -1325,7 +1338,7 @@ def _render_agent_plan_tab(engine: ActionEngineService) -> None:
                 </div>
                 <div class="ds-muted" style="margin-top:5px;font-size:0.81rem;">
                     Tool: <code>{html.escape(step.tool_name)}</code> · Depends on: <code>{html.escape(deps_txt)}</code>
-                    · Side effect: <strong>file save (approval required)</strong>
+                    · Side effect: <strong>{side_effect_desc}</strong>
                 </div>
                 <div class="ds-card-body" style="margin-top:6px;font-size:0.85rem;">{html.escape(step.rationale)}</div>
             </div>
@@ -2407,11 +2420,12 @@ def render_focus_sprint() -> None:
 
 
 def render_sprint_history() -> None:
+    history = HistoryService()
+    backend_name = "Supabase Postgres (RLS-isolated)" if history.db.is_supabase_mode else "SQLite"
     _page_header(
         "Sprint History & Progress Tracking",
-        "Persistent SQLite record of every focus sprint, reflection, checklist step, and coach exchange.",
+        f"Persistent {backend_name} record of every focus sprint, reflection, checklist step, and coach exchange.",
     )
-    history = HistoryService()
     stats = history.get_statistics()
 
     c1, c2, c3, c4 = st.columns(4)
@@ -2606,11 +2620,12 @@ def render_sprint_history() -> None:
 
 
 def render_productivity_insights() -> None:
+    insights_svc = InsightsService()
+    backend_name = "Supabase Postgres (RLS-isolated)" if insights_svc.db.is_supabase_mode else "SQLite"
     _page_header(
         "Personalized Productivity Insights",
-        "Patterns computed strictly from your real SQLite history — zero fabricated numbers or unsupported diagnoses.",
+        f"Patterns computed strictly from your real {backend_name} history — zero fabricated numbers or unsupported diagnoses.",
     )
-    insights_svc = InsightsService()
     data = insights_svc.compute_local_metrics()
     stats = data["stats"]
 
@@ -3183,12 +3198,23 @@ def render_settings() -> None:
                 unsafe_allow_html=True,
             )
 
+        storage_title = "Cloud Persistence & Storage" if db.is_supabase_mode else "Local Storage"
+        storage_detail = (
+            "Database: <code>Supabase Postgres + RLS (auth.uid() scoped)</code>"
+            if db.is_supabase_mode
+            else f"SQLite DB path: <code>{html.escape(str(db.db_path))}</code>"
+        )
+        deliverables_loc = (
+            "<code>donesprint-artifacts/&lt;user_id&gt;/generated/</code>"
+            if db.is_supabase_mode
+            else "<code>generated/</code>"
+        )
         st.markdown(
             f"""
             <div class="ds-card" style="margin-top:10px;">
-                <div class="ds-card-title">Local Storage</div>
-                <div class="ds-muted">SQLite DB path: <code>{html.escape(str(db.db_path))}</code></div>
-                <div class="ds-muted" style="margin-top:4px;">Approved deliverables directory: <code>generated/</code></div>
+                <div class="ds-card-title">{storage_title}</div>
+                <div class="ds-muted">{storage_detail}</div>
+                <div class="ds-muted" style="margin-top:4px;">Approved deliverables location: {deliverables_loc}</div>
             </div>
             """,
             unsafe_allow_html=True,

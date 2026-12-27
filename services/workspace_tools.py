@@ -21,7 +21,7 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field
 
-from database.db import utc_now_iso
+from database.db import BASE_DIR, utc_now_iso
 from services.history_service import HistoryService
 from services.models import (
     ChecklistItem,
@@ -67,8 +67,17 @@ CATEGORY_EXTENSIONS: dict[str, set[str]] = {
 }
 
 
+INTERNAL_FORBIDDEN_DIRS = {
+    (BASE_DIR / "data").resolve(),
+    (BASE_DIR / "generated").resolve(),
+    (BASE_DIR / ".git").resolve(),
+    (BASE_DIR / ".streamlit").resolve(),
+    (BASE_DIR / ".venv").resolve(),
+}
+
+
 def validate_authorized_workspace(workspace_dir: str | Path, allowed_root: Optional[str | Path] = None) -> Path:
-    """Strictly verify a workspace path exists, is not a system root, and stays inside allowed_root."""
+    """Strictly verify a workspace path exists, is not a system or app-internal dir, and stays inside allowed_root."""
     raw = str(workspace_dir or "").strip()
     if not raw:
         raise WorkspaceToolError("An explicit workspace directory must be provided.")
@@ -80,6 +89,16 @@ def validate_authorized_workspace(workspace_dir: str | Path, allowed_root: Optio
     for sys_root in FORBIDDEN_SYSTEM_ROOTS:
         if target == sys_root or (sys_root != Path("/") and sys_root in target.parents):
             raise WorkspaceToolError(f"Access to system directory '{target}' is forbidden.")
+
+    for protected in INTERNAL_FORBIDDEN_DIRS:
+        if target == protected or protected in target.parents:
+            raise WorkspaceToolError(f"Access to internal application directory '{target}' is forbidden.")
+
+    app_root = BASE_DIR.resolve()
+    if allowed_root is None and (target == app_root or app_root in target.parents):
+        raise WorkspaceToolError(
+            "Direct access to the DoneSprint application directory is forbidden without an explicit allowed_root."
+        )
 
     if allowed_root is not None:
         root_resolved = Path(allowed_root).expanduser().resolve()

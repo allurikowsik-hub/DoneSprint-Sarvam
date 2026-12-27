@@ -405,3 +405,103 @@ def test_supabase_storage_missing_object_returns_none():
     with pytest.raises(SupabaseBackendError):
         sb_500.download_storage_bytes("generated/broken.md")
 
+
+def test_reset_user_session_state_clears_dynamic_widget_prefixes(monkeypatch):
+    import streamlit as st
+    from app.state import reset_user_session_state
+
+    fake_state = {
+        "bd_blocker": "test",
+        "hist_limit": 20,
+        "sem_query": "python",
+        "fs_timer_btn": True,
+        "agent_step_0": True,
+        "tr_target_lang": "te-IN",
+        "tts_voice": "anushka",
+        "pkg_role": "SDE",
+        "prism_last": "ok",
+        "coach_chip_1": "Done",
+        "auth_in_email": "user@example.com",
+    }
+    monkeypatch.setattr(st, "session_state", fake_state)
+    reset_user_session_state(preserve_auth=False)
+    for k in (
+        "bd_blocker",
+        "hist_limit",
+        "sem_query",
+        "fs_timer_btn",
+        "agent_step_0",
+        "tr_target_lang",
+        "tts_voice",
+        "pkg_role",
+        "prism_last",
+        "coach_chip_1",
+        "auth_in_email",
+    ):
+        assert k not in fake_state
+
+
+def test_validate_authorized_workspace_blocks_internal_app_dirs(tmp_path):
+    from services.workspace_tools import BASE_DIR, WorkspaceToolError, validate_authorized_workspace
+
+    for forbidden in (BASE_DIR, BASE_DIR / "data", BASE_DIR / "generated", BASE_DIR / ".git"):
+        with pytest.raises(WorkspaceToolError):
+            validate_authorized_workspace(str(forbidden))
+
+    safe_dir = tmp_path / "ds_safe_test_ws"
+    safe_dir.mkdir(parents=True, exist_ok=True)
+    resolved = validate_authorized_workspace(str(safe_dir))
+    assert resolved == safe_dir.resolve()
+
+
+def test_tool_registry_blocks_host_workspace_in_cloud_mode(tmp_path, monkeypatch):
+    from services.tool_registry import ToolRegistryError, get_tool_registry
+
+    monkeypatch.delenv("DONESPRINT_ALLOW_LOCAL_DEV", raising=False)
+    monkeypatch.setattr(Database, "is_supabase_mode", property(lambda self: True))
+
+    ws = tmp_path / "my_ws"
+    ws.mkdir()
+    reg = get_tool_registry()
+
+    with pytest.raises(ToolRegistryError):
+        reg.preview_tool("audit_project_workspace", {"workspace_dir": str(ws)})
+    with pytest.raises(ToolRegistryError):
+        reg.preview_tool("organize_workspace_files", {"workspace_dir": str(ws)})
+
+
+def test_read_user_artifact_bytes_storage_fallback_vs_cross_user_denial(tmp_path, monkeypatch):
+    from services.sarvam_client import SarvamClientService
+
+    db = Database(db_path=tmp_path / "blob_fallback.db", user_id="user-alpha")
+    db.init_schema()
+
+    out_root = tmp_path / "generated_root"
+    (out_root / "user-alpha").mkdir(parents=True)
+    (out_root / "user-beta").mkdir(parents=True)
+    beta_secret = out_root / "user-beta" / "secret.md"
+    beta_secret.write_text("top secret", encoding="utf-8")
+
+    monkeypatch.setattr(db, "download_user_blob", lambda key: b"# Cloud Recovered" if key == "generated/plan.md" else None)
+
+    engine = ActionEngineService(
+        ai_client=SarvamClientService(api_key="test-key", db=db),
+        db=db,
+        output_dir=out_root,
+    )
+
+    # Cross-container local saved_path (file not in local tmp out_root) safely falls back to user's own Storage blob
+    content, dl_name = engine.read_user_artifact_bytes(
+        saved_path="/mount/src/container/generated/user-alpha/plan.md",
+        filename="plan.md",
+    )
+    assert content == b"# Cloud Recovered"
+    assert dl_name == "plan.md"
+
+    # Cross-user local path inside out_root/user-beta must return None (never read beta_secret)
+    assert (
+        engine.read_user_artifact_bytes(saved_path=str(beta_secret), filename="secret.md")
+        is None
+    )
+
+

@@ -278,11 +278,35 @@ class AgentOrchestratorService:
             created_at=utc_now_iso(),
         )
 
+    def evaluate_task_route(
+        self,
+        goal: str,
+        *,
+        suggested_tool: Optional[str] = None,
+        extra_context: str = "",
+        workspace_path: Optional[str] = None,
+    ):
+        """Classify a task into FULLY_EXECUTABLE, PARTIALLY_EXECUTABLE, or UNAVAILABLE_CAPABILITY."""
+        from services.task_router import TaskRouter
+
+        is_cloud = bool(getattr(self.history.db, "is_supabase_mode", False))
+        return TaskRouter().route(
+            goal,
+            suggested_tool=suggested_tool,
+            extra_context=extra_context,
+            workspace_path=workspace_path,
+            is_cloud_mode=is_cloud,
+        )
+
     def create_plan(self, goal: str, extra_context: str = "", persist: bool = True) -> AgentPlan:
         """Call Sarvam AI once to propose a validated multi-step execution plan."""
         cleaned_goal = (goal or "").strip()
         if len(cleaned_goal) < 5:
             raise OrchestrationError("Describe your goal in a few words so the agent can build a plan.")
+
+        route = self.evaluate_task_route(cleaned_goal, extra_context=extra_context)
+        if not route.can_generate_plan:
+            raise OrchestrationError(f"{route.reason} {route.concrete_next_step}".strip())
 
         system_prompt = load_prompt("system_prompt.txt")
         planner_prompt = load_prompt("agent_planner.txt")

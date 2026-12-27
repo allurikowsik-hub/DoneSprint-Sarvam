@@ -174,3 +174,26 @@ def test_chat_json_surfaces_length_truncation_honestly(tmp_path):
     assert "cut off" in str(exc_info.value).lower()
     assert "token limit" in str(exc_info.value).lower()
 
+
+def test_post_token_factory_json_extracts_error_body(tmp_path, monkeypatch):
+    import httpx
+
+    db = Database(db_path=tmp_path / "t.db")
+    svc = SarvamClientService(api_key="test-key", db=db)
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        req = httpx.Request("POST", url)
+        return httpx.Response(
+            400,
+            json={"code": "INVALID_INPUT", "message": "Embedding input exceeds model context window"},
+            request=req,
+        )
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    with pytest.raises(Exception) as exc_info:
+        svc.post_token_factory_json("/v2/embeddings", {"model": "embeddinggemma-2", "input": ["x"]})
+    assert exc_info.value.status_code == 400
+    assert "INVALID_INPUT" in exc_info.value.body
+    assert "context window" in exc_info.value.body
+
+

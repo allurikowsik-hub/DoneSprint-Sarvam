@@ -177,14 +177,20 @@ def sanitize_filename(raw_name: str, fallback_prefix: str = "donesprint_output")
 
 def recommend_action_for_task(task_text: str) -> str:
     """Lightweight deterministic heuristic to suggest an action tool without burning API credits."""
+    import re
+
     low = (task_text or "").lower()
-    if any(k in low for k in ("audit project", "audit workspace", "missing documentation", "check readme", "project audit")):
+    if re.search(r"\b(audit|inspect|check)\b.*\b(project|workspace|repo|repository|readme|directory|folder)\b", low) or any(
+        k in low for k in ("missing documentation", "project audit")
+    ):
         return "audit_project_workspace"
-    if any(k in low for k in ("organize files", "organize workspace", "organize folder", "sort files", "clean up folder")):
+    if re.search(r"\b(organize|sort|clean\s*up|tidy|reorganize)\b.*\b(files?|workspace|folder|directory)\b", low):
         return "organize_workspace_files"
     if any(k in low for k in ("checklist", "track progress", "task checklist")):
         return "execute_checklist"
-    if any(k in low for k in ("interview tomorrow", "prepare for interview", "interview package", "full interview")):
+    if any(k in low for k in ("interview tomorrow", "prepare for interview", "interview package", "full interview")) or re.search(
+        r"\binterview\b.*\bprepare\b", low
+    ):
         return "build_interview_package"
     if any(k in low for k in ("interview", "mock interview", "coding round", "hr question", "resume q")):
         return "generate_interview_questions"
@@ -429,13 +435,19 @@ class ActionEngineService:
 
         if saved_path:
             candidate = Path(saved_path).resolve()
+            out_root = self.output_dir.resolve()
             if user_dir in candidate.parents:
                 if candidate.is_file():
                     return candidate.read_bytes(), candidate.name
                 resolved_name = resolved_name or candidate.name
-            else:
-                # Reject cross-user or external path access even if the file exists on disk.
+            elif out_root in candidate.parents:
+                # Explicitly points inside a different user's generated/<other>/ folder -> deny immediately.
                 return None
+            else:
+                # Different container mount path (e.g., Streamlit Cloud redeploy): only fall back to
+                # user-scoped cloud storage if `filename` or `record_id` is supplied for this user.
+                if not filename and record_id is None:
+                    return None
 
         if filename:
             safe_base = Path(filename).name

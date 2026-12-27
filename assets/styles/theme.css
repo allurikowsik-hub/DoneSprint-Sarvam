@@ -434,3 +434,145 @@ button[data-baseweb="tab"][aria-selected="true"] {
 /* Hide Streamlit default footer/menu noise */
 #MainMenu { visibility: hidden; }
 footer { visibility: hidden; }
+
+/* Responsive adjustments */
+@media (max-width: 768px) {
+    .ds-hero h1 { font-size: 1.4rem; }
+    .ds-timer-clock { font-size: 2.3rem; }
+    .ds-composer-shell { padding: 12px 14px; border-radius: 16px; }
+}
+
+/* =========================================================
+   Milestone 23 — Inline Message Composer & Deliverable Cards
+   ========================================================= */
+.ds-composer-shell {
+    background: rgba(15, 23, 42, 0.90);
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    border-radius: 20px;
+    padding: 14px 18px 12px 18px;
+    margin: 10px 0 14px 0;
+    box-shadow: 0 8px 28px rgba(2, 6, 23, 0.35);
+    transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+.ds-composer-shell:focus-within {
+    border-color: rgba(99, 102, 241, 0.65);
+    box-shadow: 0 8px 32px rgba(99, 102, 241, 0.16);
+}
+.ds-composer-shell.recording {
+    border-color: rgba(244, 63, 94, 0.72);
+    box-shadow: 0 0 0 3px rgba(244, 63, 94, 0.14);
+}
+.ds-rec-indicator {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 12px;
+    border-radius: 999px;
+    background: rgba(244, 63, 94, 0.15);
+    border: 1px solid rgba(244, 63, 94, 0.42);
+    color: #FDA4AF;
+    font-size: 0.80rem;
+    font-weight: 600;
+    margin: 4px 0 8px 0;
+}
+.ds-rec-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #F43F5E;
+    animation: ds-pulse-rec 1.1s infinite ease-in-out;
+}
+@keyframes ds-pulse-rec {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.45; transform: scale(1.25); }
+}
+.ds-attach-chip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    background: rgba(30, 41, 59, 0.88);
+    border: 1px solid rgba(148, 163, 184, 0.24);
+    border-radius: 12px;
+    padding: 8px 14px;
+    margin: 6px 0 10px 0;
+    font-size: 0.84rem;
+    color: #E2E8F0;
+}
+.ds-attach-meta {
+    color: #94A3B8;
+    font-size: 0.76rem;
+    margin-left: 8px;
+}
+.ds-deliverable-card {
+    background: rgba(15, 23, 42, 0.86);
+    border: 1px solid rgba(52, 211, 153, 0.28);
+    border-radius: 14px;
+    padding: 14px 16px;
+    margin: 8px 0;
+}
+.ds-deliverable-title {
+    color: #F8FAFC;
+    font-weight: 650;
+    font-size: 0.96rem;
+    margin-bottom: 4px;
+}
+.ds-deliverable-desc {
+    color: #94A3B8;
+    font-size: 0.84rem;
+    line-height: 1.45;
+}
+.ds-composer-hint {
+    color: #64748B;
+    font-size: 0.76rem;
+    margin-top: 2px;
+}
+
+/* Style Streamlit's real border container around render_task_composer() */
+div[data-testid="stVerticalBlockBorderWrapper"]:has(.ds-composer-marker) {
+    background: rgba(15, 23, 42, 0.92) !important;
+    border: 1px solid rgba(148, 163, 184, 0.24) !important;
+    border-radius: 20px !important;
+    padding: 14px 18px 12px 18px !important;
+    margin: 8px 0 14px 0 !important;
+    box-shadow: 0 10px 30px rgba(2, 6, 23, 0.36) !important;
+    transition: border-color 0.2s ease, box-shadow 0.2s ease !important;
+}
+div[data-testid="stVerticalBlockBorderWrapper"]:has(.ds-composer-marker):focus-within {
+    border-color: rgba(99, 102, 241, 0.68) !important;
+    box-shadow: 0 10px 34px rgba(99, 102, 241, 0.18) !important;
+}
+div[data-testid="stVerticalBlockBorderWrapper"]:has(.ds-composer-marker.recording) {
+    border-color: rgba(244, 63, 94, 0.78) !important;
+    box-shadow: 0 0 0 3px rgba(244, 63, 94, 0.16) !important;
+}
+div[data-testid="stVerticalBlockBorderWrapper"]:has(.ds-composer-marker) textarea {
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 4px 2px !important;
+    font-size: 0.96rem !important;
+}
+div[data-testid="stVerticalBlockBorderWrapper"]:has(.ds-composer-marker) [data-testid="stFileUploaderDropzone"] {
+    min-height: 40px !important;
+    padding: 4px 10px !important;
+    background: rgba(30, 41, 59, 0.72) !important;
+    border: 1px solid rgba(148, 163, 184, 0.24) !important;
+    border-radius: 10px !important;
+}
+div[data-testid="stVerticalBlockBorderWrapper"]:has(.ds-composer-marker) [data-testid="stFileUploaderDropzoneInstructions"] small {
+    display: none !important;
+}
+div[data-testid="stVerticalBlockBorderWrapper"]:has(.ds-composer-marker) [data-testid="stFileUploaderDropzone"] > div {
+    gap: 6px !important;
+}
+div[data-testid="stVerticalBlockBorderWrapper"]:has(.ds-composer-marker) [data-testid="stFileUploaderFile"] {
+    padding: 2px 6px !important;
+    margin-top: 2px !important;
+    font-size: 0.76rem !important;
+}
+.ds-composer-marker {
+    display: none;
+}
+
+

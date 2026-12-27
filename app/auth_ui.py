@@ -134,21 +134,21 @@ def render_auth_gate() -> None:
                         st.error(str(exc))
         else:
             st.error(
-                "Authentication is not configured (`SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` are missing). "
-                "Private workspaces remain locked until Supabase Auth is configured."
+                "Sign-in is temporarily unavailable because account authentication hasn't been configured yet. "
+                "Please contact the workspace administrator."
             )
 
         # Explicit opt-in local-dev escape hatch ONLY when explicitly enabled in environment
         if os.getenv("DONESPRINT_ALLOW_LOCAL_DEV", "").strip().lower() == "true":
-            with st.expander("Local Offline Dev Mode (DONESPRINT_ALLOW_LOCAL_DEV=true)"):
+            with st.expander("Local Offline Workspace"):
                 st.caption(
-                    "For offline local development only. Stores scoped rows in local SQLite under the chosen dev ID."
+                    "For offline testing only. Saves your tasks privately inside this local workspace."
                 )
-                dev_id = st.text_input("Local dev user ID", value="local-dev-user", key="auth_dev_uid")
-                if st.button("Continue as Local Dev User", key="auth_dev_btn", use_container_width=True):
+                dev_id = st.text_input("Workspace name", value="local-dev-user", key="auth_dev_uid")
+                if st.button("Continue Offline", key="auth_dev_btn", use_container_width=True):
                     clean_id = (dev_id or "").strip()
                     if not clean_id:
-                        st.error("Provide a non-empty local dev ID.")
+                        st.error("Please enter a workspace name.")
                     else:
                         session = AuthSession(
                             user_id=clean_id,
@@ -157,6 +157,3 @@ def render_auth_gate() -> None:
                         )
                         set_authenticated_session(session)
                         st.rerun()
-        elif not auth.is_configured():
-            safe_hint = html.escape("SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY")
-            st.caption(f"Add `{safe_hint}` in `.env` or Streamlit Cloud Secrets and reload.")

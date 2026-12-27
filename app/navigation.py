@@ -165,13 +165,12 @@ def render_sidebar() -> str:
 
         st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
 
-        # Footer API status indicator (never exposes key value!)
+        # Footer API status indicator (never exposes key value or raw model identifiers!)
         ai_client = get_sarvam_client()
         configured = ai_client.is_configured()
-        model_name = html.escape(ai_client.get_model())
         status_color = "#10B981" if configured else "#F59E0B"
-        status_text = "Sarvam AI Ready" if configured else "API Key Needed"
-        sub_text = model_name if configured else "Add SARVAM_API_KEY in .env"
+        status_text = "Assistant Ready" if configured else "Setup Needed"
+        sub_text = "Voice, docs & planning active" if configured else "Connect assistant in Settings"
 
         st.markdown(
             f"""
@@ -187,15 +186,15 @@ def render_sidebar() -> str:
         )
 
         auth_raw = st.session_state.get("auth_session") or {}
-        user_email = html.escape(str(auth_raw.get("email") or auth_raw.get("user_id") or "Signed in"))
-        provider_label = "Local Dev" if auth_raw.get("provider") == "local_dev" else "Supabase Cloud"
+        user_email = html.escape(str(auth_raw.get("email") or "Signed in"))
+        provider_label = "Local workspace" if auth_raw.get("provider") == "local_dev" else "Synced workspace"
         st.markdown(
             f"""
             <div class="ds-sidebar-footer" style="margin-top:8px;">
                 <div class="ds-status-text" style="font-size:0.78rem;overflow:hidden;text-overflow:ellipsis;">
                     {user_email}
                 </div>
-                <div class="ds-status-sub">{provider_label} · Private workspace</div>
+                <div class="ds-status-sub">{provider_label} · Private account</div>
             </div>
             """,
             unsafe_allow_html=True,

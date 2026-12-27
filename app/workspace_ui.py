@@ -17,6 +17,18 @@ from typing import Any, Callable, Optional
 
 import streamlit as st
 
+from app.composer_ui import render_task_composer
+from app.presenters import (
+    friendly_deliverable_title,
+    friendly_file_type,
+    friendly_route_label,
+    friendly_status,
+    friendly_status_label,
+    friendly_tool_description,
+    friendly_tool_title,
+    is_developer_mode,
+    sanitize_error_for_user,
+)
 from app.state import navigate_to, sync_session_from_workflow_task
 from services.agent_orchestrator import (
     AgentOrchestratorService,
@@ -33,17 +45,6 @@ from services.task_analyzer import TaskAnalyzerService
 from services.workflow_manager import WorkflowManager, WorkflowValidationError
 from services.workspace_tools import ChecklistExecutorService, WorkspaceToolError
 
-CONTRACT_STATUS_STYLE: dict[str, tuple[str, str, str]] = {
-    "planned": ("PLANNED", "#94A3B8", "rgba(148,163,184,0.14)"),
-    "ready_for_approval": ("READY FOR APPROVAL", "#FCD34D", "rgba(245,158,11,0.16)"),
-    "approved": ("APPROVED", "#A5B4FC", "rgba(99,102,241,0.18)"),
-    "executing": ("EXECUTING", "#38BDF8", "rgba(56,189,248,0.16)"),
-    "partially_completed": ("PARTIALLY COMPLETED", "#FBBF24", "rgba(245,158,11,0.16)"),
-    "verified_completed": ("VERIFIED COMPLETED", "#6EE7B7", "rgba(16,185,129,0.18)"),
-    "failed": ("FAILED", "#FDA4AF", "rgba(244,63,94,0.16)"),
-    "requires_user_action": ("REQUIRES YOUR ACTION", "#C4B5FD", "rgba(139,92,246,0.18)"),
-}
-
 WORKSPACE_EXAMPLES: list[str] = [
     "I have an interview tomorrow, but I haven't started preparing.",
     "Refine my resume into a coherent career narrative.",
@@ -53,7 +54,7 @@ WORKSPACE_EXAMPLES: list[str] = [
 
 
 def _contract_badge_html(status: str) -> str:
-    label, color, bg = CONTRACT_STATUS_STYLE.get(status, (status.upper(), "#94A3B8", "rgba(148,163,184,0.14)"))
+    label, color, bg = friendly_status(status)
     return (
         f'<span class="ds-badge" style="color:{color};background:{bg};border-color:{color}55;">'
         f"{html.escape(label)}</span>"
@@ -66,8 +67,11 @@ def render_artifact_downloads(
     filename: Optional[str] = None,
     key_prefix: str = "art",
     show_preview: bool = False,
+    display_title: Optional[str] = None,
+    description: Optional[str] = None,
+    tool_name: Optional[str] = None,
 ) -> None:
-    """Render user-scoped file preview and download buttons with Supabase Storage fallback."""
+    """Render user-scoped friendly deliverable card and download controls."""
     if not saved_path and not filename:
         return
 
@@ -78,16 +82,14 @@ def render_artifact_downloads(
     try:
         md_loaded = engine.read_user_artifact_bytes(filename=filename, saved_path=saved_path)
     except PermissionError:
-        st.warning("Sign in to download generated deliverables.")
+        st.warning("Sign in to download your prepared files.")
         return
     except SupabaseBackendError as exc:
-        fallback_label = filename or (Path(saved_path).name if saved_path else "deliverable.md")
-        st.caption(f"⚠️ Could not fetch `{fallback_label}` from storage: {exc}")
+        st.caption(f"⚠️ {sanitize_error_for_user(exc, context='download')}")
         return
 
     if md_loaded is None:
-        fallback_label = filename or (Path(saved_path).name if saved_path else "deliverable.md")
-        st.caption(f"⚠️ Deliverable unavailable or belongs to another account: `{fallback_label}`")
+        st.caption("⚠️ We couldn't find the generated file right now. Please try creating it again.")
         return
 
     md_bytes, dl_name = md_loaded
@@ -103,14 +105,33 @@ def render_artifact_downloads(
         except (PermissionError, SupabaseBackendError, OSError):
             ics_bytes = None
 
+    title_text = display_title or friendly_deliverable_title(dl_name, tool_name=tool_name)
+    desc_text = description or friendly_tool_description(tool_name)
+    file_type_label = friendly_file_type(dl_name)
+
+    st.markdown(
+        f"""
+        <div class="ds-deliverable-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <div class="ds-deliverable-title">{html.escape(title_text)}</div>
+                <span class="ds-badge" style="color:#34D399;background:rgba(52,211,153,0.14);border-color:rgba(52,211,153,0.4);">
+                    Ready · {html.escape(file_type_label)}
+                </span>
+            </div>
+            <div class="ds-deliverable-desc">{html.escape(desc_text)}</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
     if show_preview:
-        if st.toggle(f"Preview `{dl_name}`", value=False, key=f"{key_prefix}_pv_tog"):
+        if st.toggle("Read document", value=False, key=f"{key_prefix}_pv_tog"):
             st.markdown(md_text)
 
     if ics_bytes is not None:
         c1, c2 = st.columns(2)
         c1.download_button(
-            f"⬇ Download {dl_name}",
+            "⬇ Download document",
             data=md_bytes,
             file_name=dl_name,
             mime="text/markdown",
@@ -118,7 +139,7 @@ def render_artifact_downloads(
             key=f"{key_prefix}_dl_md",
         )
         c2.download_button(
-            f"📅 Download {ics_name}",
+            "⬇ Download calendar schedule",
             data=ics_bytes,
             file_name=ics_name,
             mime="text/calendar",
@@ -126,11 +147,12 @@ def render_artifact_downloads(
             key=f"{key_prefix}_dl_ics",
         )
     else:
+        mime = "text/calendar" if Path(dl_name).suffix.lower() == ".ics" else "text/markdown"
         st.download_button(
-            f"⬇ Download {dl_name}",
+            "⬇ Download document",
             data=md_bytes,
             file_name=dl_name,
-            mime="text/markdown",
+            mime=mime,
             use_container_width=True,
             key=f"{key_prefix}_dl_md",
         )
@@ -268,11 +290,12 @@ def render_execution_workspace(
                 navigate_to(resumed.current_stage)
                 st.rerun()
             except WorkflowValidationError as exc:
-                st.error(str(exc))
+                st.error(sanitize_error_for_user(exc, context="resuming task"))
         if wc3.button("＋ New Task", key="wf_new_task_btn", use_container_width=True):
             wf.start_new_task()
             for k in (
                 "ov_task_input_draft",
+                "ov_workspace_task_input",
                 "task_input_draft",
                 "task_context_draft",
                 "doc_source_reference",
@@ -283,124 +306,95 @@ def render_execution_workspace(
                 "staged_step_preview",
                 "pending_proposal",
                 "last_approved_action",
+                "last_doc_extraction",
+                "ov_attachment",
+                "ov_doc_hash",
             ):
-                st.session_state[k] = "" if k.endswith(("draft", "reference")) else None
+                st.session_state[k] = "" if k.endswith(("draft", "reference", "task_input")) else None
+            st.session_state["ov_recording"] = False
+            st.session_state["ov_voice_error"] = ""
+            st.session_state["ov_voice_notice"] = ""
+            st.session_state["ov_doc_error"] = ""
             st.rerun()
 
-    # Source doc indicator with explicit clear button (fixes stale banner issue)
-    if st.session_state.get("doc_source_reference"):
-        sc1, sc2 = st.columns([4, 1])
-        sc1.info(f"Attached document: `{st.session_state['doc_source_reference']}`")
-        if sc2.button("Clear doc", key="ov_clear_doc_ref", use_container_width=True):
-            st.session_state["doc_source_reference"] = ""
-            st.rerun()
-
-    # ── Top Intake Panel (Text + Example Chips + Voice/Doc toggles) ──
-    default_task = st.session_state.get("ov_task_input_draft") or st.session_state.get("task_input_draft", "")
-    task_input = st.text_area(
-        "Describe the unfinished task",
-        value=default_task,
-        placeholder="e.g., I have an interview tomorrow, but I haven't started preparing.",
-        height=76,
-        key="ov_workspace_task_input",
-        label_visibility="collapsed",
-    )
-
-    ex_cols = st.columns(len(WORKSPACE_EXAMPLES))
-    for idx, ex in enumerate(WORKSPACE_EXAMPLES):
-        short_lbl = ex if len(ex) <= 34 else ex[:33] + "…"
-        if ex_cols[idx].button(short_lbl, key=f"ov_ex_{idx}", use_container_width=True, help=ex):
-            st.session_state["ov_task_input_draft"] = ex
-            st.session_state["task_input_draft"] = ex
-            st.rerun()
-
+    # ── Top Intake Composer (Text + Direct Mic + Direct File Attachment + Examples) ──
     sprint_nav = wf.validate_navigation("focus_sprint")
-    in_c1, in_c2, in_c3, in_c4 = st.columns([1.6, 0.95, 0.95, 1.0])
-    run_workspace = in_c1.button(
-        "Submit Task & Continue to Analysis →",
-        type="primary",
-        use_container_width=True,
-        key="ov_run_contract_btn",
+
+    def _render_quick_sprint_btn() -> None:
+        if st.button(
+            "⏱ 15m Sprint" if sprint_nav.allowed else "🔒 15m Sprint",
+            disabled=not sprint_nav.allowed,
+            help=None if sprint_nav.allowed else sprint_nav.reason,
+            use_container_width=True,
+            key="ov_quick_sprint_btn",
+        ):
+            navigate_to("focus_sprint")
+            st.rerun()
+
+    composer_res = render_task_composer(
+        key_prefix="ov",
+        text_key="ov_workspace_task_input",
+        submit_key="ov_run_contract_btn",
+        submit_label="Analyze Task →",
+        placeholder="e.g., I have an interview tomorrow, but I haven't started preparing.",
+        examples=WORKSPACE_EXAMPLES,
+        right_action_fn=_render_quick_sprint_btn,
     )
-    show_voice = in_c2.toggle("🎙 Voice", value=False, key="ov_show_voice_tog")
-    show_doc = in_c3.toggle("📄 Document", value=False, key="ov_show_doc_tog")
-    quick_sprint = in_c4.button(
-        "⏱ 15m Sprint" if sprint_nav.allowed else "🔒 15m Sprint",
-        disabled=not sprint_nav.allowed,
-        help=None if sprint_nav.allowed else sprint_nav.reason,
-        use_container_width=True,
-        key="ov_quick_sprint_btn",
-    )
 
-    if show_voice:
-        voice_panel_fn()
-    if show_doc:
-        document_panel_fn()
+    if composer_res and composer_res.get("submitted"):
+        cleaned = str(composer_res["task_text"]).strip()
+        src_ref = str(composer_res.get("source_reference") or "")
+        intake_src = str(composer_res.get("intake_source") or "text")
+        with st.spinner("Understanding your task and what might be blocking progress…"):
+            try:
+                wf_task = wf.submit_task(
+                    cleaned,
+                    extra_context=st.session_state.get("task_context_draft", ""),
+                    intake_source=intake_src,  # type: ignore[arg-type]
+                    source_reference=src_ref,
+                )
+                analysis, analysis_id = TaskAnalyzerService().analyze_task(cleaned, save_to_db=True)
+                an_payload = analysis.model_dump()
+                an_payload["raw_task"] = cleaned
+                an_payload["analysis_id"] = analysis_id
+                st.session_state["last_analysis"] = an_payload
+                st.session_state["agent_plan"] = None
+                st.session_state["staged_step_preview"] = None
 
-    if quick_sprint:
-        navigate_to("focus_sprint")
-        st.rerun()
-
-    if run_workspace:
-        cleaned = task_input.strip()
-        if len(cleaned) < 5:
-            st.warning("Please submit your task first (at least a few words).")
-        else:
-            st.session_state["ov_task_input_draft"] = cleaned
-            st.session_state["task_input_draft"] = cleaned
-            src_ref = st.session_state.get("doc_source_reference", "")
-            intake_src = "document" if src_ref else ("example" if cleaned in WORKSPACE_EXAMPLES else "text")
-            with st.spinner("Saving task & analyzing blocker (confirmation required next)…"):
-                try:
-                    wf_task = wf.submit_task(
-                        cleaned,
-                        extra_context=st.session_state.get("task_context_draft", ""),
-                        intake_source=intake_src,  # type: ignore[arg-type]
-                        source_reference=src_ref,
-                    )
-                    analysis, analysis_id = TaskAnalyzerService().analyze_task(cleaned, save_to_db=True)
-                    an_payload = analysis.model_dump()
-                    an_payload["raw_task"] = cleaned
-                    an_payload["analysis_id"] = analysis_id
-                    st.session_state["last_analysis"] = an_payload
-                    st.session_state["agent_plan"] = None
-                    st.session_state["staged_step_preview"] = None
-
-                    ext = st.session_state.get("last_doc_extraction")
-                    if isinstance(ext, dict) and ext.get("extraction_id") and src_ref:
-                        try:
-                            DocumentService().mark_extraction_confirmed(
-                                int(ext["extraction_id"]),
-                                linked_analysis_id=analysis_id,
-                            )
-                        except Exception:
-                            pass
-
-                    contract = orchestrator.build_outcome_contract(
-                        task_title=analysis.task_summary[:120],
-                        original_instruction=cleaned,
-                        analysis=analysis,
-                        plan=None,  # Never create or attach a plan prior to Task Analysis confirmation!
-                        linked_analysis_id=analysis_id,
-                        source_reference=src_ref,
-                    )
-                    wf_task = wf.record_analysis(analysis, analysis_id=analysis_id, raw_task=cleaned)
-                    # Persist contract link inside task state cleanly
-                    store = wf.load_store()
-                    if wf_task.task_id in store.tasks:
-                        store.tasks[wf_task.task_id] = store.tasks[wf_task.task_id].model_copy(
-                            update={"linked_contract_id": contract.contract_id}
+                ext = st.session_state.get("last_doc_extraction")
+                if isinstance(ext, dict) and ext.get("extraction_id") and src_ref:
+                    try:
+                        DocumentService().mark_extraction_confirmed(
+                            int(ext["extraction_id"]),
+                            linked_analysis_id=analysis_id,
                         )
-                        wf.save_store(store)
+                    except Exception:
+                        pass
 
-                    st.session_state["active_contract_id"] = contract.contract_id
-                    st.session_state["active_contract"] = contract.model_dump()
-                    navigate_to("task_analysis")
-                    st.rerun()
-                except (ValueError, WorkflowValidationError, OrchestrationError, SarvamServiceError) as exc:
-                    st.error(str(exc))
+                contract = orchestrator.build_outcome_contract(
+                    task_title=analysis.task_summary[:120],
+                    original_instruction=cleaned,
+                    analysis=analysis,
+                    plan=None,  # Never create or attach a plan prior to Task Analysis confirmation!
+                    linked_analysis_id=analysis_id,
+                    source_reference=src_ref,
+                )
+                wf_task = wf.record_analysis(analysis, analysis_id=analysis_id, raw_task=cleaned)
+                store = wf.load_store()
+                if wf_task.task_id in store.tasks:
+                    store.tasks[wf_task.task_id] = store.tasks[wf_task.task_id].model_copy(
+                        update={"linked_contract_id": contract.contract_id}
+                    )
+                    wf.save_store(store)
 
-    # ── Contract Switcher (resume any persisted Task Outcome Contract) ──
+                st.session_state["active_contract_id"] = contract.contract_id
+                st.session_state["active_contract"] = contract.model_dump()
+                navigate_to("task_analysis")
+                st.rerun()
+            except (ValueError, WorkflowValidationError, OrchestrationError, SarvamServiceError) as exc:
+                st.error(sanitize_error_for_user(exc, context="task analysis"))
+
+    # ── Task Plan Switcher (resume any persisted Task Outcome) ──
     saved_contracts = history.list_task_contracts(limit=10)
     contract = _load_or_sync_active_contract(history)
 
@@ -408,8 +402,8 @@ def render_execution_workspace(
         opts = [c["contract_id"] for c in saved_contracts]
         labels = {
             c["contract_id"]: (
-                f"{c['contract_id']} · {c['task_title'][:48]} · "
-                f"{c['execution_status'].replace('_', ' ').upper()} "
+                f"{c['task_title'][:54]} · "
+                f"{friendly_status_label(c['execution_status'])} "
                 f"({c.get('completed_items', 0)}/{c.get('total_items', 0)})"
             )
             for c in saved_contracts
@@ -417,14 +411,14 @@ def render_execution_workspace(
         cur_idx = opts.index(contract.contract_id) if (contract and contract.contract_id in opts) else 0
         rc1, rc2 = st.columns([3.4, 0.8])
         picked_id = rc1.selectbox(
-            "Active execution contract",
+            "Saved tasks",
             options=opts,
             index=cur_idx,
             format_func=lambda k: labels[k],
             key="ov_contract_picker",
             label_visibility="collapsed",
         )
-        if rc2.button("Load", key="ov_load_contract_btn", use_container_width=True):
+        if rc2.button("Open", key="ov_load_contract_btn", use_container_width=True):
             loaded = history.get_task_contract(picked_id)
             if loaded:
                 st.session_state["active_contract_id"] = picked_id
@@ -531,21 +525,22 @@ def render_execution_workspace(
                 navigate_to("task_analysis")
                 st.rerun()
         elif plan is None:
+            r_label, _r_fg, _r_bg = friendly_route_label(route_info.category)
             if route_info.category == "UNAVAILABLE_CAPABILITY":
-                st.warning(f"**Route: {route_info.category}** — {route_info.reason}")
+                st.warning(f"**{r_label}** — {route_info.reason}")
                 if route_info.clarification_questions:
                     for q in route_info.clarification_questions:
-                        st.markdown(f"- **Clarify:** {q}")
-                st.info(f"**Concrete next step:** {route_info.concrete_next_step}")
+                        st.markdown(f"- **Quick question:** {q}")
+                st.info(f"**Suggested first step:** {route_info.concrete_next_step}")
             else:
                 st.info(
-                    f"**Route: {route_info.category}** — {route_info.reason} "
-                    "Generate your execution plan below or open AI Action Center."
+                    f"**{r_label}** — {route_info.reason} "
+                    "Build your action plan below or continue to the AI Action Center."
                 )
             np1, np2 = st.columns(2)
             if route_info.can_generate_plan:
-                if np1.button("Generate Multi-Step Agent Plan", type="primary", use_container_width=True, key="ov_gen_plan_now"):
-                    with st.spinner("Matching registered tools & building execution plan…"):
+                if np1.button("Build My Action Plan", type="primary", use_container_width=True, key="ov_gen_plan_now"):
+                    with st.spinner("Putting together your step-by-step action plan…"):
                         try:
                             new_plan = orchestrator.create_plan(
                                 goal=contract.original_instruction,
@@ -557,16 +552,16 @@ def render_execution_workspace(
                             st.session_state["active_contract"] = contract.model_dump()
                             st.rerun()
                         except (OrchestrationError, SarvamServiceError) as exc:
-                            st.error(str(exc))
+                            st.error(sanitize_error_for_user(exc, context="planning"))
             else:
                 np1.button(
-                    "Agent Plan Unavailable (Clarify Task First)",
+                    "Action Plan Unavailable (Clarify Task First)",
                     disabled=True,
                     use_container_width=True,
                     key="ov_gen_plan_disabled",
                 )
             if np2.button(
-                "Launch 15-Min Focus Sprint →" if sprint_gate.allowed else "🔒 Launch Focus Sprint (Finish Execution First)",
+                "Start 15-Min Focus Sprint →" if sprint_gate.allowed else "🔒 Start Focus Sprint (Finish Execution First)",
                 disabled=not sprint_gate.allowed,
                 help=None if sprint_gate.allowed else sprint_gate.reason,
                 use_container_width=True,
@@ -578,24 +573,25 @@ def render_execution_workspace(
                 navigate_to("focus_sprint")
                 st.rerun()
         else:
-            st.caption(
-                f"Execution route: {route_info.category} — {route_info.reason}"
-            )
-            for step in plan.steps:
-                deps_txt = ", ".join(step.depends_on) if step.depends_on else "None"
+            r_label, _r_fg, _r_bg = friendly_route_label(route_info.category)
+            st.caption(f"{r_label} — {route_info.reason}")
+            step_title_by_id = {s.step_id: s.title for s in plan.steps}
+            for idx, step in enumerate(plan.steps, 1):
+                deps_friendly = ", ".join(step_title_by_id.get(d, "earlier step") for d in step.depends_on)
+                tool_friendly = friendly_tool_title(step.tool_name)
+                approval_txt = "Requires your approval" if step.requires_approval else "Runs automatically"
+                dep_html = f" · After: {html.escape(deps_friendly)}" if deps_friendly else ""
                 st.markdown(
                     f"""
                     <div class="ds-card" style="padding:12px 15px;margin-bottom:6px;">
                         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
                             <div style="font-weight:700;color:#F1F5F9;font-size:0.92rem;">
-                                {html.escape(step.step_id)} · {html.escape(step.title)}
+                                Step {idx} · {html.escape(step.title)}
                             </div>
                             <div>{status_badge_fn(step.status)}</div>
                         </div>
                         <div class="ds-muted" style="font-size:0.79rem;margin-top:4px;">
-                            Actor: <strong>agent</strong> · Tool: <code>{html.escape(step.tool_name)}</code> ·
-                            Depends on: <code>{html.escape(deps_txt)}</code> ·
-                            Approval: <strong>{'required' if step.requires_approval else 'none'}</strong>
+                            {html.escape(tool_friendly)} · {approval_txt}{dep_html}
                         </div>
                     </div>
                     """,
@@ -603,8 +599,8 @@ def render_execution_workspace(
                 )
                 if step.status == "proposed":
                     pc1, pc2, pc3 = st.columns([1.2, 1.0, 1.0])
-                    if pc1.button(f"Draft Preview ({step.step_id})", key=f"ov_prev_{step.step_id}", use_container_width=True):
-                        with st.spinner("Drafting exact output for review (not saved yet)…"):
+                    if pc1.button(f"Preview Draft · Step {idx}", key=f"ov_prev_{step.step_id}", use_container_width=True):
+                        with st.spinner("Drafting a preview for you to review…"):
                             try:
                                 prop = orchestrator.stage_step_preview(plan, step.step_id)
                                 st.session_state["staged_step_preview"] = {
@@ -614,15 +610,15 @@ def render_execution_workspace(
                                 }
                                 st.rerun()
                             except (OrchestrationError, SarvamServiceError) as exc:
-                                st.error(str(exc))
-                    if pc2.button(f"Approve {step.step_id}", key=f"ov_app_{step.step_id}", use_container_width=True):
+                                st.error(sanitize_error_for_user(exc, context="preview"))
+                    if pc2.button("Approve", key=f"ov_app_{step.step_id}", use_container_width=True):
                         plan = orchestrator.approve_step(plan, step.step_id)
                         contract = orchestrator.sync_contract_with_plan(contract, plan)
                         wf.sync_plan_state(plan, contract_id=contract.contract_id)
                         st.session_state["agent_plan"] = plan.model_dump()
                         st.session_state["active_contract"] = contract.model_dump()
                         st.rerun()
-                    if pc3.button(f"Reject {step.step_id}", key=f"ov_rej_{step.step_id}", use_container_width=True):
+                    if pc3.button("Decline", key=f"ov_rej_{step.step_id}", use_container_width=True):
                         plan = orchestrator.reject_step(plan, step.step_id)
                         contract = orchestrator.sync_contract_with_plan(contract, plan)
                         wf.sync_plan_state(plan, contract_id=contract.contract_id)
@@ -630,7 +626,7 @@ def render_execution_workspace(
                         st.session_state["active_contract"] = contract.model_dump()
                         st.rerun()
                 elif step.status in ("failed", "skipped"):
-                    if st.button(f"↻ Retry {step.step_id}", key=f"ov_ret_{step.step_id}"):
+                    if st.button(f"↻ Try Step {idx} Again", key=f"ov_ret_{step.step_id}"):
                         plan = orchestrator.retry_step(plan, step.step_id)
                         contract = orchestrator.sync_contract_with_plan(contract, plan)
                         wf.sync_plan_state(plan, contract_id=contract.contract_id)
@@ -643,11 +639,12 @@ def render_execution_workspace(
             if isinstance(staged, dict) and staged.get("plan_id") == plan.plan_id:
                 s_prop = ActionProposal.model_validate(staged["proposal"])
                 s_sid = staged["step_id"]
+                s_title = friendly_deliverable_title(s_prop.filename, tool_name=s_prop.tool_name)
                 st.markdown(
                     f"""
                     <div class="ds-card" style="border-color:rgba(245,158,11,0.50);">
                         <div class="ds-kpi-label" style="color:#FCD34D;">
-                            Content Review Required Before Saving · {html.escape(s_sid)} → {html.escape(s_prop.filename)}
+                            Review Draft Before Saving · {html.escape(s_title)}
                         </div>
                         <div class="ds-muted" style="font-size:0.83rem;margin-top:4px;">{html.escape(s_prop.explanation)}</div>
                     </div>
@@ -655,18 +652,18 @@ def render_execution_workspace(
                     unsafe_allow_html=True,
                 )
                 edited_md = st.text_area(
-                    "Review or edit deliverable before saving",
+                    "Review or edit your document before saving",
                     value=s_prop.content_markdown,
                     height=240,
                     key=f"ov_stage_md_{s_sid}",
                 )
                 chk_ok = st.checkbox(
-                    "I approve saving and verifying this deliverable locally.",
+                    "I approve saving this document to my workspace.",
                     key=f"ov_stage_chk_{s_sid}",
                 )
                 sb1, sb2 = st.columns([1.4, 1.0])
                 if sb1.button(
-                    "Approve & Save Output",
+                    "Approve & Save Document",
                     type="primary",
                     disabled=not chk_ok,
                     use_container_width=True,
@@ -687,15 +684,15 @@ def render_execution_workspace(
                         st.session_state["staged_step_preview"] = None
                         st.rerun()
                     except OrchestrationError as exc:
-                        st.error(str(exc))
-                if sb2.button("Discard Preview", use_container_width=True, key=f"ov_stage_disc_{s_sid}"):
+                        st.error(sanitize_error_for_user(exc, context="saving"))
+                if sb2.button("Discard Draft", use_container_width=True, key=f"ov_stage_disc_{s_sid}"):
                     st.session_state["staged_step_preview"] = None
                     st.rerun()
 
             has_proposed = any(s.status == "proposed" for s in plan.steps)
             has_approved = any(s.status == "approved" for s in plan.steps)
             eb1, eb2, eb3 = st.columns(3)
-            if has_proposed and eb1.button("Approve All Proposed", use_container_width=True, key="ov_app_all"):
+            if has_proposed and eb1.button("Approve All Steps", use_container_width=True, key="ov_app_all"):
                 plan = orchestrator.approve_all_proposed(plan)
                 contract = orchestrator.sync_contract_with_plan(contract, plan)
                 wf.sync_plan_state(plan, contract_id=contract.contract_id)
@@ -703,21 +700,21 @@ def render_execution_workspace(
                 st.session_state["active_contract"] = contract.model_dump()
                 st.rerun()
             if has_approved and eb2.button(
-                "▶ Execute & Verify Approved" if exec_gate.allowed else "🔒 Decide All Approvals First",
+                "▶ Run Approved Steps" if exec_gate.allowed else "🔒 Decide All Approvals First",
                 type="primary",
                 disabled=not exec_gate.allowed,
                 help=None if exec_gate.allowed else exec_gate.reason,
                 use_container_width=True,
                 key="ov_exec_plan",
             ):
-                with st.spinner("Executing approved steps and running real verifiers…"):
+                with st.spinner("Working on your approved steps and checking the results…"):
                     plan = orchestrator.execute_approved_steps(plan)
                     contract = orchestrator.sync_contract_with_plan(contract, plan)
                     wf.sync_plan_state(plan, contract_id=contract.contract_id)
                     st.session_state["agent_plan"] = plan.model_dump()
                     st.session_state["active_contract"] = contract.model_dump()
                 st.rerun()
-            if (has_proposed or has_approved) and eb3.button("Cancel Pending", use_container_width=True, key="ov_cancel_plan"):
+            if (has_proposed or has_approved) and eb3.button("Cancel Remaining", use_container_width=True, key="ov_cancel_plan"):
                 plan = orchestrator.cancel_plan(plan)
                 contract = orchestrator.sync_contract_with_plan(contract, plan)
                 wf.sync_plan_state(plan, contract_id=contract.contract_id)
@@ -738,41 +735,52 @@ def render_execution_workspace(
                 unsafe_allow_html=True,
             )
             if contract.generated_artifacts:
-                st.markdown("**Verified Deliverables (ready to download)**")
+                st.markdown("**Ready to Download**")
                 for idx, art in enumerate(contract.generated_artifacts):
-                    st.caption(f"✅ `{art.get('filename')}` — {art.get('title')} ({art.get('tool_name')})")
                     render_artifact_downloads(
                         art.get("path"),
                         filename=art.get("filename"),
                         key_prefix=f"ov_art_{contract.contract_id}_{idx}",
                         show_preview=True,
+                        display_title=friendly_deliverable_title(
+                            art.get("filename"),
+                            tool_name=art.get("tool_name"),
+                            fallback=str(art.get("title") or ""),
+                        ),
+                        description=friendly_tool_description(art.get("tool_name")),
+                        tool_name=art.get("tool_name"),
                     )
             else:
-                st.caption("No verified files generated yet. Approve and run a step above to produce real artifacts.")
+                st.caption("No prepared files yet. Approve and run a step above to generate your materials.")
 
             if contract.verification_checks:
                 passed_n = sum(1 for c in contract.verification_checks if c.get("passed"))
                 total_n = len(contract.verification_checks)
-                if st.toggle(f"Inspect verification evidence ({passed_n}/{total_n} checks passed)", key="ov_ver_tog"):
+                if passed_n == total_n:
+                    st.success(f"All {total_n} quality checks passed.")
+                else:
+                    st.warning(f"{passed_n} of {total_n} quality checks passed — please review incomplete items.")
+                if is_developer_mode() and st.toggle(
+                    f"Technical check details ({passed_n}/{total_n})",
+                    key="ov_ver_tog",
+                ):
                     for chk in contract.verification_checks:
                         mark = "✅" if chk.get("passed") else "❌"
                         st.caption(f"{mark} `{chk.get('action_id')}` · `{chk.get('name')}` — {chk.get('detail')}")
 
             adv = contract.advisory_outcome_classification
             if adv:
-                st.caption(
-                    f"⚡ Prism advisory: `{adv.get('outcome_class')}` "
-                    f"({int(round(float(adv.get('outcome_prob') or 0)*100))}%) · "
-                    f"Follow-up recommended: {'Yes' if adv.get('follow_up_needed') else 'No'} (advisory only)"
-                )
-            elif st.button("⚡ Run Advisory Outcome Check (Prism)", key=f"ov_prism_out_{contract.contract_id}"):
-                with st.spinner("Running advisory outcome classification…"):
+                out_lbl = friendly_status_label(str(adv.get("outcome_class") or ""))
+                follow_txt = "Follow-up suggested" if adv.get("follow_up_needed") else "Looks complete"
+                st.caption(f"Completion check: {out_lbl} · {follow_txt}")
+            elif st.button("Check Completion Readiness", key=f"ov_prism_out_{contract.contract_id}"):
+                with st.spinner("Reviewing completion progress…"):
                     try:
                         contract = orchestrator.classify_contract_outcome(contract)
                         st.session_state["active_contract"] = contract.model_dump()
                         st.rerun()
                     except (DecisionValidationError, SarvamServiceError) as exc:
-                        st.error(str(exc))
+                        st.error(sanitize_error_for_user(exc, context="completion check"))
 
         with c_right:
             prog = checklist_exec.get_progress(contract)
@@ -780,19 +788,20 @@ def render_execution_workspace(
             st.progress(prog.percent / 100.0)
             user_items = [i for i in contract.checklist_items if i.actor_type == "user"]
             if not user_items:
-                st.caption("No user-only steps required for this contract.")
+                st.caption("No manual steps needed for this task right now.")
             else:
+                title_by_item = {i.item_id: i.title for i in contract.checklist_items}
                 for uitem in user_items:
-                    deps_wait = prog.unfinished_dependencies.get(uitem.item_id, [])
+                    deps_wait = [title_by_item.get(d, "an earlier step") for d in prog.unfinished_dependencies.get(uitem.item_id, [])]
                     icon = "✅" if uitem.status == "completed" else ("⛔" if uitem.status == "blocked" else "◻️")
                     st.markdown(f"{icon} **{uitem.title}**" + (f" *(waiting on {', '.join(deps_wait)})*" if deps_wait else ""))
                     if uitem.evidence:
-                        st.caption(f"Evidence: {uitem.evidence}")
+                        st.caption(f"Note: {uitem.evidence}")
                     if uitem.status != "completed":
                         ev_txt = st.text_input(
-                            "Evidence / note",
+                            "Progress note",
                             value=uitem.evidence,
-                            placeholder="What proves this step is done or what blocked it?",
+                            placeholder="Add a quick note on what you completed or what blocked you",
                             key=f"ov_ev_{contract.contract_id}_{uitem.item_id}",
                             label_visibility="collapsed",
                         )
@@ -803,7 +812,7 @@ def render_execution_workspace(
                                 st.session_state["active_contract"] = contract.model_dump()
                                 st.rerun()
                             except WorkspaceToolError as exc:
-                                st.error(str(exc))
+                                st.error(sanitize_error_for_user(exc, context="checklist"))
                         if ub2.button("Mark Blocked", key=f"ov_ublk_{contract.contract_id}_{uitem.item_id}", use_container_width=True):
                             try:
                                 contract = checklist_exec.mark_blocked(
@@ -812,7 +821,7 @@ def render_execution_workspace(
                                 st.session_state["active_contract"] = contract.model_dump()
                                 st.rerun()
                             except WorkspaceToolError as exc:
-                                st.error(str(exc))
+                                st.error(sanitize_error_for_user(exc, context="checklist"))
 
     # ── Compact Real Progress Footer (Sprints + Quick Navigation) ──
     st.markdown("<div style='height:18px;'></div>", unsafe_allow_html=True)
@@ -822,11 +831,11 @@ def render_execution_workspace(
         focus_display = f"{stats['total_focus_min']:.0f} min" if stats["total_focus_min"] >= 1 else f"{stats['total_focus_sec']} sec"
         kpi_card_fn("Total Focus Time", focus_display, f"Avg {stats['avg_focus_min']:.1f} min / sprint", "#A5B4FC")
     with c2:
-        kpi_card_fn("Completed Sprints", str(stats["completed_sprints"]), f"{stats['partial_sprints']} partial · {stats['interrupted_sprints']} interrupted", "#6EE7B7")
+        kpi_card_fn("Completed Sprints", str(stats["completed_sprints"]), f"{stats['partial_sprints']} partial · {stats['interrupted_sprints']} paused early", "#6EE7B7")
     with c3:
         kpi_card_fn("Completion Rate", f"{stats['completion_rate']:.0f}%", f"{stats['completed_steps']}/{stats['total_steps']} steps finished", "#F8FAFC")
     with c4:
-        kpi_card_fn("Execution Contracts", str(len(saved_contracts)), "Persisted outcome contracts", "#FCD34D")
+        kpi_card_fn("Saved Tasks", str(len(saved_contracts)), "Tracked in workspace", "#FCD34D")
 
     ac_foot_gate = wf.validate_navigation("action_center")
     sp_foot_gate = wf.validate_navigation("focus_sprint")

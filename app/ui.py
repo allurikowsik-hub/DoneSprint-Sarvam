@@ -12,6 +12,19 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
+from app.composer_ui import render_task_composer
+from app.presenters import (
+    friendly_argument_label,
+    friendly_deliverable_title,
+    friendly_file_type,
+    friendly_status,
+    friendly_status_label,
+    friendly_tool_button,
+    friendly_tool_description,
+    friendly_tool_title,
+    is_developer_mode,
+    sanitize_error_for_user,
+)
 from app.state import enforce_page_access, navigate_to, sync_session_from_workflow_task
 from database.db import get_db
 from services.accountability_coach import AccountabilityCoachService
@@ -167,9 +180,8 @@ def _format_timestamp(iso_str: str | None) -> str:
 def _render_missing_key_banner() -> None:
     if not get_sarvam_client().is_configured():
         st.warning(
-            "**Sarvam AI API key not detected.** Add `SARVAM_API_KEY` to your `.env` file "
-            "(or environment variables) to enable live AI task analysis, action drafts, sprint generation, "
-            "and accountability coaching. Manual Focus Sprints, timers, checklists, and SQLite history work immediately."
+            "**Assistant connection needed.** Open **Settings** to check your workspace setup, "
+            "or continue using manual Focus Sprints, timers, and checklists right away."
         )
 
 
@@ -206,7 +218,7 @@ def _render_listen_control(
     filename_stem: str = "donesprint-voice",
     compact: bool = True,
 ) -> None:
-    """On-demand Bulbul v4 Flash audio button, playback widget, and download control."""
+    """On-demand spoken audio button, playback widget, and download control."""
     import hashlib
 
     clips: dict[str, dict[str, Any]] = st.session_state.setdefault("tts_audio_clips", {})
@@ -218,7 +230,7 @@ def _render_listen_control(
     bcol, mcol = st.columns([1.15, 2.2] if compact else [1, 1.8])
     clicked = bcol.button(label, key=f"tts_btn_{slot_key}", use_container_width=True)
     if clicked:
-        with st.spinner("Synthesizing voice with Bulbul v4 Flash…"):
+        with st.spinner("Preparing audio playback…"):
             try:
                 res = VoiceService().synthesize(
                     text,
@@ -240,18 +252,16 @@ def _render_listen_control(
                 }
                 st.session_state["tts_audio_clips"] = clips
             except (VoiceValidationError, SarvamServiceError) as exc:
-                st.error(str(exc))
+                st.error(sanitize_error_for_user(exc, context="voice"))
 
     clip = clips.get(slot_key)
     if clip and clip.get("sig") == content_sig:
-        cache_lbl = "cached" if clip.get("cached") else f"{clip.get('latency_ms', 0)} ms"
         dur_lbl = f" · {clip['duration_sec']:.1f}s" if clip.get("duration_sec") else ""
-        trunc_lbl = " · truncated to 2,500 chars" if clip.get("truncated") else ""
+        lang_disp = SUPPORTED_TTS_LANGUAGES.get(str(clip.get("language_code") or ""), str(clip.get("language_code") or ""))
         mcol.markdown(
             f"""
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding-top:6px;">
-                <span class="ds-badge" style="color:#A5B4FC;border-color:#6366F155;">{html.escape(clip['model'])}</span>
-                <span class="ds-badge">{html.escape(clip['speaker'])} · {html.escape(clip['language_code'])}{dur_lbl} · {cache_lbl}{trunc_lbl}</span>
+                <span class="ds-badge" style="color:#A5B4FC;border-color:#6366F155;">Audio Ready · {html.escape(lang_disp)}{dur_lbl}</span>
             </div>
             """,
             unsafe_allow_html=True,
@@ -313,17 +323,16 @@ def _render_translate_text_control(
                 }
                 st.session_state["translation_cache"] = cache
             except (TranslationValidationError, SarvamServiceError) as exc:
-                st.error(f"{exc} Original text is preserved above.")
+                st.error(f"{sanitize_error_for_user(exc, context='translation')} Original text is preserved above.")
 
     entry = cache.get(sig)
     if entry:
-        routed = " · auto-routed" if entry.get("auto_routed") else ""
+        lang_disp = ALL_TRANSLATION_LANGUAGES.get(str(entry.get("target_language") or ""), str(entry.get("target_language") or ""))
         st.markdown(
             f"""
             <div class="ds-card" style="padding:10px 14px;border-color:rgba(56,189,248,0.35);background:rgba(15,23,42,0.75);margin-top:4px;">
                 <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:5px;">
-                    <span class="ds-badge" style="color:#7DD3FC;border-color:#38BDF855;">{html.escape(entry['model'])}</span>
-                    <span class="ds-badge">{html.escape(entry['target_language'])} · {html.escape(entry['mode'])}{routed} · {entry['latency_ms']} ms</span>
+                    <span class="ds-badge" style="color:#7DD3FC;border-color:#38BDF855;">Translated · {html.escape(lang_disp)}</span>
                 </div>
                 <div style="font-size:0.89rem;color:#F1F5F9;line-height:1.5;">{html.escape(entry['translated_text']).replace(chr(10), '<br/>')}</div>
             </div>
@@ -443,18 +452,17 @@ def _render_analysis_result_card(res: dict[str, Any]) -> None:
                     }
                     st.session_state["translation_cache"] = tr_cache
                 except (TranslationValidationError, SarvamServiceError) as exc:
-                    st.error(f"{exc} Original analysis is preserved above.")
+                    st.error(f"{sanitize_error_for_user(exc, context='translation')} Original analysis is preserved above.")
         t_entry = tr_cache.get(tr_sig)
         if t_entry:
             td = t_entry["data"]
             t_steps = "".join(f"<li style='margin-bottom:4px;color:#E2E8F0;font-size:0.86rem;'>{html.escape(s)}</li>" for s in td.get("action_steps", []))
-            routed = " · auto-routed" if t_entry.get("auto_routed") else ""
+            lang_disp = ALL_TRANSLATION_LANGUAGES.get(str(t_entry.get("target_language") or ""), str(t_entry.get("target_language") or ""))
             st.markdown(
                 f"""
                 <div class="ds-card" style="border-color:rgba(56,189,248,0.40);background:rgba(15,23,42,0.78);margin-top:6px;">
                     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
-                        <span class="ds-badge" style="color:#7DD3FC;border-color:#38BDF855;">Translated · {html.escape(t_entry['target_language'])}</span>
-                        <span class="ds-badge">{html.escape(t_entry['model'])} · {html.escape(t_entry['mode'])}{routed} · {t_entry['latency_ms']} ms</span>
+                        <span class="ds-badge" style="color:#7DD3FC;border-color:#38BDF855;">Translated · {html.escape(lang_disp)}</span>
                     </div>
                     <div style="font-size:1.02rem;font-weight:700;color:#F8FAFC;margin-bottom:5px;">{html.escape(td.get('task_summary', ''))}</div>
                     <div class="ds-card-body" style="margin-bottom:6px;"><strong>Blocker:</strong> {html.escape(td.get('blocker_explanation', ''))}</div>
@@ -468,430 +476,19 @@ def _render_analysis_result_card(res: dict[str, Any]) -> None:
 
 
 def _render_voice_input_panel() -> None:
-    """Collapsible Saaras v4 voice recording & editable transcript preview (Milestone 10)."""
-    with st.expander("🎙 Speak Your Task (Saaras v4 · Telugu, English & Code-Mixed · ≤ 30s REST)", expanded=False):
-        st.caption(
-            "Record directly from your microphone or upload a short clip (≤ 30 seconds). "
-            "Review and edit the transcript before sending it to Task Analysis or the Agent Planner."
-        )
-
-        vc1, vc2 = st.columns(2)
-        mode_keys = [k for k, _ in SPEECH_MODES]
-        mode_labels = dict(SPEECH_MODES)
-        cur_mode = st.session_state.get("voice_mode", "codemix")
-        m_idx = mode_keys.index(cur_mode) if cur_mode in mode_keys else 0
-        selected_mode = vc1.selectbox(
-            "Transcription mode",
-            options=mode_keys,
-            index=m_idx,
-            format_func=lambda k: f"{k} — {mode_labels.get(k, k)}",
-            key="voice_mode_select",
-        )
-        st.session_state["voice_mode"] = selected_mode
-
-        lang_keys = list(SUPPORTED_SPEECH_LANGUAGES.keys())
-        cur_lang = st.session_state.get("voice_language", "unknown")
-        l_idx = lang_keys.index(cur_lang) if cur_lang in lang_keys else 0
-        selected_lang = vc2.selectbox(
-            "Spoken language",
-            options=lang_keys,
-            index=l_idx,
-            format_func=lambda k: SUPPORTED_SPEECH_LANGUAGES.get(k, k),
-            key="voice_lang_select",
-        )
-        st.session_state["voice_language"] = selected_lang
-
-        rec_col, upl_col = st.columns(2)
-        with rec_col:
-            recorded = st.audio_input("Record voice task (≤ 30s)", key="voice_audio_recorder")
-        with upl_col:
-            uploaded = st.file_uploader(
-                "Or upload short audio clip",
-                type=["wav", "mp3", "m4a", "ogg", "opus", "flac", "webm", "aac"],
-                key="voice_audio_uploader",
-            )
-
-        audio_source = recorded if recorded is not None else uploaded
-        audio_bytes: bytes | None = None
-        audio_name = "recording.wav"
-        audio_mime: str | None = None
-        if audio_source is not None:
-            audio_bytes = audio_source.getvalue()
-            audio_name = getattr(audio_source, "name", None) or "recording.wav"
-            audio_mime = getattr(audio_source, "type", None) or None
-
-        if st.button(
-            "Transcribe with Saaras v4",
-            type="primary",
-            disabled=audio_bytes is None,
-            use_container_width=True,
-            key="voice_transcribe_btn",
-        ):
-            assert audio_bytes is not None
-            audio_hash = compute_audio_hash(audio_bytes)
-            cache_key = f"{audio_hash}:{selected_mode}:{selected_lang}"
-            if st.session_state.get("last_voice_audio_hash") == cache_key and st.session_state.get("last_voice_result"):
-                st.info("Showing cached transcript for this exact recording, mode, and language.")
-            else:
-                speech_svc = SpeechService()
-                with st.spinner("Transcribing audio with Saaras v4…"):
-                    try:
-                        res = speech_svc.transcribe_audio_bytes(
-                            audio_bytes,
-                            filename=audio_name,
-                            mime_type=audio_mime,
-                            mode=selected_mode,  # type: ignore[arg-type]
-                            language_code=selected_lang,
-                        )
-                        st.session_state["last_voice_result"] = res.model_dump()
-                        st.session_state["last_voice_audio_hash"] = cache_key
-                        st.session_state["voice_transcript_draft"] = res.transcript
-                        st.session_state["voice_transcript_editor"] = res.transcript
-                        st.success("Transcription ready! Review or edit it below before submitting.")
-                    except (SpeechValidationError, SarvamServiceError) as exc:
-                        st.error(str(exc))
-
-        vres = st.session_state.get("last_voice_result")
-        if vres:
-            det_lang = vres.get("detected_language") or vres.get("requested_language") or "unknown"
-            prob = vres.get("language_probability")
-            prob_txt = f" ({prob * 100:.0f}%)" if prob is not None else ""
-            dur_txt = f" · {vres['duration_sec']:.1f}s" if vres.get("duration_sec") is not None else ""
-            st.markdown(
-                f"""
-                <div style="margin:8px 0 6px 0;">
-                    <span class="ds-badge" style="color:#6EE7B7;border-color:#10B98155;">Model: {html.escape(str(vres.get('model', 'saaras:v4')))}</span>
-                    <span class="ds-badge">Mode: {html.escape(str(vres.get('mode', 'codemix')))}</span>
-                    <span class="ds-badge">Detected: {html.escape(str(det_lang))}{html.escape(prob_txt)}</span>
-                    <span class="ds-badge">{vres.get('latency_ms', 0)} ms{html.escape(dur_txt)}</span>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-
-            edited_transcript = st.text_area(
-                "Review & edit transcript before submitting",
-                value=st.session_state.get("voice_transcript_draft", vres.get("transcript", "")),
-                height=86,
-                key="voice_transcript_editor",
-            )
-            vb1, vb2 = st.columns([2.2, 0.8])
-            with vb1:
-                if st.button("Submit Voice Task to Stage 2 (Task Analysis) →", type="primary", use_container_width=True, key="voice_use_ta"):
-                    final_txt = edited_transcript.strip()
-                    if len(final_txt) < 5:
-                        st.warning("Please enter a slightly longer task description first.")
-                    else:
-                        try:
-                            wf = WorkflowManager()
-                            wf.submit_task(final_txt, intake_source="voice")
-                            st.session_state["task_input_draft"] = final_txt
-                            st.session_state["ov_task_input_draft"] = final_txt
-                            st.session_state["ta_task_textarea"] = final_txt
-                            st.session_state["voice_transcript_draft"] = final_txt
-                            st.session_state["last_analysis"] = None
-                            st.session_state["agent_plan"] = None
-                            navigate_to("task_analysis")
-                            st.rerun()
-                        except WorkflowValidationError as exc:
-                            st.error(str(exc))
-            with vb2:
-                if st.button("Clear", use_container_width=True, key="voice_clear_btn"):
-                    st.session_state["last_voice_result"] = None
-                    st.session_state["last_voice_audio_hash"] = None
-                    st.session_state["voice_transcript_draft"] = ""
-                    st.session_state.pop("voice_transcript_editor", None)
-                    st.rerun()
+    """Legacy wrapper delegating to the unified inline message composer (no dropdowns)."""
+    return None
 
 
 def _render_document_upload_panel() -> None:
-    """Collapsible Sarvam Vision Document AI upload, async polling & confirmation flow (Milestone 13)."""
-    doc_svc = DocumentService()
-    with st.expander("📄 Upload a Document (Sarvam Vision · PDF, PNG, JPEG · Parse or Extract)", expanded=False):
-        st.caption(
-            "Turn assignments, project briefs, resumes, or study notes into editable tasks. "
-            "DoneSprint never executes actions from unconfirmed extracted content."
-        )
-        uploaded = st.file_uploader(
-            "Choose a PDF, PNG, or JPEG document (≤ 20 MB)",
-            type=["pdf", "png", "jpg", "jpeg"],
-            key="doc_ai_uploader",
-        )
-        dc1, dc2, dc3 = st.columns([1.2, 1.0, 1.0])
-        operation = dc1.selectbox(
-            "Operation",
-            options=["parse", "extract"],
-            format_func=lambda o: "Parse full text (Markdown/HTML/JSON)" if o == "parse" else "Extract structured task fields (JSON)",
-            key="doc_ai_op",
-        )
-        doc_lang_keys = list(SUPPORTED_DOC_LANGUAGES.keys())
-        doc_lang = dc2.selectbox(
-            "Document language",
-            options=doc_lang_keys,
-            index=0,
-            format_func=lambda k: SUPPORTED_DOC_LANGUAGES[k],
-            key="doc_ai_lang",
-        )
-        if operation == "parse":
-            ct_keys = [k for k, _ in CONTENT_TYPES]
-            ct_labels = {k: lbl for k, lbl in CONTENT_TYPES}
-            doc_ct = dc3.selectbox("Content type", options=ct_keys, format_func=lambda k: ct_labels[k], key="doc_ai_ct")
-            out_fmt = st.radio("Parse output format", options=["md", "html", "json"], horizontal=True, key="doc_ai_fmt")
-            ext_mode = "basic"
-            ext_instructions = ""
-        else:
-            ext_mode = dc3.selectbox("Extract mode", options=["basic", "advanced"], key="doc_ai_ext_mode")
-            doc_ct = "printed"
-            out_fmt = "json"
-            ext_instructions = st.text_input(
-                "Optional extraction guidance",
-                placeholder="e.g., Focus on exam dates, graded rubric items, and submission format",
-                key="doc_ai_instructions",
-            )
-
-        if st.button("Submit Document to Sarvam Vision", type="primary", use_container_width=True, key="doc_ai_submit_btn"):
-            if uploaded is None:
-                st.warning("Upload a PDF, PNG, or JPEG file first.")
-            else:
-                file_bytes = uploaded.getvalue()
-                with st.spinner("Submitting async Document AI job…"):
-                    try:
-                        if operation == "parse":
-                            job = doc_svc.submit_parse_job(
-                                file_bytes,
-                                uploaded.name,
-                                mime_type=uploaded.type,
-                                language_code=doc_lang,
-                                output_format=out_fmt,  # type: ignore[arg-type]
-                                content_type=doc_ct,  # type: ignore[arg-type]
-                            )
-                        else:
-                            job = doc_svc.submit_extract_job(
-                                file_bytes,
-                                uploaded.name,
-                                mime_type=uploaded.type,
-                                language_code=doc_lang,
-                                instructions=ext_instructions or None,
-                                mode=ext_mode,  # type: ignore[arg-type]
-                            )
-                        st.session_state["active_doc_job"] = job.model_dump()
-                        st.session_state["last_doc_extraction"] = None
-                        st.session_state["last_doc_brief"] = None
-                        st.success(f"Submitted {operation} job `{job.job_id}` (status: {job.status}).")
-                    except (DocumentValidationError, SarvamServiceError) as exc:
-                        st.error(str(exc))
-
-        # Active async job tracker
-        active_job = st.session_state.get("active_doc_job")
-        if active_job:
-            st.markdown(
-                f"""
-                <div class="ds-card" style="padding:10px 14px;border-color:rgba(99,102,241,0.40);margin-top:8px;">
-                    <span class="ds-badge" style="color:#A5B4FC;border-color:#6366F155;">Job: {html.escape(active_job['job_id'])}</span>
-                    <span class="ds-badge">{html.escape(active_job['operation'])} · {html.escape(active_job['status'])}</span>
-                    <span class="ds-badge">{html.escape(active_job['filename'])}</span>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-            if active_job.get("error_message"):
-                st.warning(active_job["error_message"])
-            jc1, jc2, jc3 = st.columns(3)
-            if jc1.button("↻ Check Status", use_container_width=True, key="doc_ai_check_btn"):
-                with st.spinner("Checking job status…"):
-                    try:
-                        updated = doc_svc.check_job_status(active_job["job_id"])
-                        st.session_state["active_doc_job"] = updated.model_dump()
-                        if updated.status in ("completed", "partially_completed"):
-                            ext = doc_svc.fetch_and_save_result(updated.job_id, output_format=out_fmt)
-                            st.session_state["last_doc_extraction"] = ext.model_dump()
-                            st.session_state["last_doc_brief"] = None
-                            st.session_state["doc_task_prompt_draft"] = build_task_prompt_from_extraction(ext)
-                        st.rerun()
-                    except (DocumentValidationError, SarvamServiceError) as exc:
-                        st.error(str(exc))
-            if jc2.button("Poll & Fetch Result", use_container_width=True, key="doc_ai_poll_btn"):
-                with st.spinner("Polling Sarvam Vision (up to 45s)…"):
-                    try:
-                        updated = doc_svc.poll_until_terminal(active_job["job_id"], max_wait_sec=45.0, poll_interval_sec=2.5)
-                        st.session_state["active_doc_job"] = updated.model_dump()
-                        if updated.status in ("completed", "partially_completed"):
-                            ext = doc_svc.fetch_and_save_result(updated.job_id, output_format=out_fmt)
-                            st.session_state["last_doc_extraction"] = ext.model_dump()
-                            st.session_state["last_doc_brief"] = None
-                            st.session_state["doc_task_prompt_draft"] = build_task_prompt_from_extraction(ext)
-                        elif updated.status in ("failed", "rejected", "timed_out"):
-                            st.error(updated.error_message or f"Document job ended with status: {updated.status}.")
-                        st.rerun()
-                    except (DocumentValidationError, SarvamServiceError) as exc:
-                        st.error(str(exc))
-            if jc3.button("Dismiss Job", use_container_width=True, key="doc_ai_dismiss_btn"):
-                st.session_state["active_doc_job"] = None
-                st.rerun()
-
-        # Review, AI understanding, tool recommendation & explicit action handoff
-        ext_data = st.session_state.get("last_doc_extraction")
-        if ext_data:
-            if ext_data.get("is_partial"):
-                st.warning("This document job completed partially. Review carefully for missing pages before confirming.")
-            st.markdown(
-                f"""
-                <div class="ds-card" style="border-color:rgba(16,185,129,0.40);margin-top:8px;padding:12px 14px;">
-                    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-                        <span class="ds-badge" style="color:#6EE7B7;border-color:#10B98155;">Parsed ✓ {html.escape(ext_data['source_reference'])}</span>
-                        <span class="ds-badge">{ext_data.get('page_count', 0)} page(s) · {html.escape(ext_data['output_format'].upper())}</span>
-                    </div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-
-            # Primary intelligent step: turn raw parsed text into understanding + tool recommendations
-            if st.button(
-                "🧠 Understand Document & Recommend Tools / Plan",
-                type="primary",
-                use_container_width=True,
-                key="doc_ai_understand_btn",
-            ):
-                with st.spinner("Reading parsed document with Sarvam-105B and matching DoneSprint tools…"):
-                    try:
-                        brief = doc_svc.analyze_document_for_execution(ext_data)
-                        st.session_state["last_doc_brief"] = brief.model_dump()
-                        st.session_state["doc_task_prompt_draft"] = brief.suggested_agent_goal
-                        st.rerun()
-                    except (DocumentValidationError, SarvamServiceError) as exc:
-                        st.error(str(exc))
-
-            brief_data = st.session_state.get("last_doc_brief")
-            if brief_data:
-                reqs_html = "".join(
-                    f"<li style='margin-bottom:4px;color:#E2E8F0;font-size:0.86rem;'>{html.escape(r)}</li>"
-                    for r in (brief_data.get("key_requirements") or [])
-                )
-                tools_html = "".join(
-                    f"<div style='margin-bottom:6px;'><span class='ds-badge' style='color:#A5B4FC;border-color:#6366F155;'>"
-                    f"{html.escape(t['tool_name'])}</span> "
-                    f"<span style='color:#CBD5E1;font-size:0.84rem;'>{html.escape(t['reason'])}</span></div>"
-                    for t in (brief_data.get("recommended_tools") or [])
-                )
-                deadline_badge = (
-                    f"<span class='ds-badge' style='color:#FCD34D;border-color:#F59E0B55;'>Deadline: {html.escape(brief_data['deadline'])}</span>"
-                    if brief_data.get("deadline")
-                    else ""
-                )
-                st.markdown(
-                    f"""
-                    <div class="ds-card" style="border-color:rgba(99,102,241,0.45);margin-top:8px;">
-                        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
-                            <span class="ds-badge" style="color:#A5B4FC;border-color:#6366F155;">{html.escape(str(brief_data.get('document_type', 'document')).title())}</span>
-                            <span class="ds-badge">Blocker: {html.escape(brief_data.get('likely_blocker', 'Overwhelming task'))}</span>
-                            <span class="ds-badge">Est. {html.escape(brief_data.get('estimated_total_time', '1-2 hours'))}</span>
-                            {deadline_badge}
-                        </div>
-                        <div style="font-size:1.05rem;font-weight:700;color:#F8FAFC;margin-bottom:5px;">{html.escape(brief_data.get('title', ''))}</div>
-                        <div class="ds-card-body" style="margin-bottom:8px;">{html.escape(brief_data.get('plain_summary', ''))}</div>
-                        <div style="font-weight:600;color:#CBD5E1;font-size:0.84rem;margin-bottom:4px;">Key Requirements Detected</div>
-                        <ul style="padding-left:18px;margin:0 0 10px 0;">{reqs_html}</ul>
-                        <div style="font-weight:600;color:#CBD5E1;font-size:0.84rem;margin-bottom:4px;">Recommended DoneSprint Tools</div>
-                        <div style="margin-bottom:10px;">{tools_html}</div>
-                        <div class="ds-first-action" style="margin:0;">
-                            <div class="ds-first-action-label">Start Here — First Action (&lt; 3 Min)</div>
-                            <div class="ds-first-action-text">{html.escape(brief_data.get('first_action', ''))}</div>
-                        </div>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-
-                if st.button(
-                    "✓ Confirm Document & Send to Task Analysis →",
-                    type="primary",
-                    use_container_width=True,
-                    key="doc_ai_fill_ta_btn",
-                ):
-                    prompt_val = (brief_data.get("suggested_agent_goal") or st.session_state.get("doc_task_prompt_draft", "")).strip()
-                    ctx_val = f"From {ext_data['filename']}. Requirements: {'; '.join((brief_data.get('key_requirements') or [])[:4])}"
-                    if len(prompt_val) < 5:
-                        st.warning("Confirm or enter a short task prompt before continuing.")
-                    else:
-                        doc_svc.mark_extraction_confirmed(int(ext_data["extraction_id"]))
-                        ext_data["confirmed_by_user"] = True
-                        st.session_state["last_doc_extraction"] = ext_data
-                        WorkflowManager().submit_task(
-                            prompt_val,
-                            extra_context=ctx_val,
-                            intake_source="document",
-                            source_reference=ext_data["source_reference"],
-                        )
-                        st.session_state["task_input_draft"] = prompt_val
-                        st.session_state["ov_task_input_draft"] = prompt_val
-                        st.session_state["ta_task_textarea"] = prompt_val
-                        st.session_state["task_context_draft"] = ctx_val
-                        st.session_state["doc_source_reference"] = ext_data["source_reference"]
-                        st.session_state["last_analysis"] = None
-                        st.session_state["agent_plan"] = None
-                        navigate_to("task_analysis")
-                        st.rerun()
-
-            if st.toggle("Inspect raw parsed output, download, or edit manual prompt", value=(brief_data is None), key="doc_ai_show_raw"):
-                if ext_data.get("extraction_type") == "extract" and ext_data.get("structured_data"):
-                    st.json(ext_data["structured_data"])
-                else:
-                    st.text_area(
-                        "Extracted document text (read-only preview)",
-                        value=ext_data.get("extracted_text", ""),
-                        height=140,
-                        disabled=True,
-                        key="doc_ai_preview_text",
-                    )
-                st.download_button(
-                    "Download Extracted Output",
-                    data=ext_data.get("extracted_text", ""),
-                    file_name=f"{ext_data['filename']}.{ext_data.get('output_format', 'md')}",
-                    mime="application/json" if ext_data.get("output_format") == "json" else "text/plain",
-                    key="doc_ai_dl_ext",
-                )
-                edited_prompt = st.text_area(
-                    "Manual task prompt (editable before sending):",
-                    value=st.session_state.get("doc_task_prompt_draft", ""),
-                    height=80,
-                    key="doc_ai_prompt_editor",
-                )
-                if st.button("✓ Confirm Manual Prompt & Go to Task Analysis →", use_container_width=True, key="doc_ai_send_ta"):
-                    clean_p = edited_prompt.strip()
-                    if len(clean_p) < 5:
-                        st.warning("Enter a short task description first.")
-                    else:
-                        doc_svc.mark_extraction_confirmed(int(ext_data["extraction_id"]))
-                        WorkflowManager().submit_task(
-                            clean_p,
-                            intake_source="document",
-                            source_reference=ext_data["source_reference"],
-                        )
-                        st.session_state["task_input_draft"] = clean_p
-                        st.session_state["ov_task_input_draft"] = clean_p
-                        st.session_state["ta_task_textarea"] = clean_p
-                        st.session_state["doc_source_reference"] = ext_data["source_reference"]
-                        ext_data["confirmed_by_user"] = True
-                        st.session_state["last_doc_extraction"] = ext_data
-                        st.session_state["last_analysis"] = None
-                        st.session_state["agent_plan"] = None
-                        navigate_to("task_analysis")
-                        st.rerun()
-
-        # Recent stored extractions
-        recent_docs = doc_svc.list_recent_extractions(limit=5)
-        if recent_docs:
-            st.markdown("<div class='ds-muted' style='margin-top:10px;font-size:0.78rem;'><strong>Recent Document Extractions:</strong></div>", unsafe_allow_html=True)
-            for rd in recent_docs:
-                conf = "Confirmed" if rd.get("confirmed_by_user") else "Unconfirmed"
-                st.caption(f"• `{rd['filename']}` ({rd['extraction_type']}, {rd['status']}, {conf}) — `{rd['source_reference']}`")
+    """Legacy wrapper delegating to the unified inline message composer (no dropdowns)."""
+    return None
 
 
 def render_task_analysis() -> None:
     _page_header(
-        "Stage 2 · Task Analysis & Procrastination Engine",
-        "Review and confirm the objective, blocker, desired outcome, and first step before planning actions.",
+        "Stage 2 · Task Analysis & Blocker Check",
+        "Review and confirm what you want to finish, why it feels stuck, and your first small step.",
     )
     if not enforce_page_access("task_analysis"):
         return
@@ -906,82 +503,59 @@ def render_task_analysis() -> None:
     )
 
     with tab_full:
-        _render_voice_input_panel()
-        _render_document_upload_panel()
-
-        if st.session_state.get("doc_source_reference"):
-            sc1, sc2 = st.columns([4, 1])
-            sc1.info(f"Source document attached: `{st.session_state['doc_source_reference']}`")
-            if sc2.button("Clear doc", key="ta_clear_doc_ref", use_container_width=True):
-                st.session_state["doc_source_reference"] = ""
-                st.rerun()
-
-        st.markdown('<div class="ds-muted" style="margin-bottom:6px;margin-top:6px;">Try an example:</div>', unsafe_allow_html=True)
-        ex_cols = st.columns(4)
         examples = [
             "I need to prepare for a Python interview.",
             "I have to complete my college project.",
             "I need to study three chapters today.",
             "I want to build a portfolio website.",
         ]
-        for idx, ex in enumerate(examples):
-            if ex_cols[idx].button(ex[:28] + ("…" if len(ex) > 28 else ""), key=f"ta_ex_{idx}", use_container_width=True):
-                st.session_state["task_input_draft"] = ex
-                st.session_state["ta_task_textarea"] = ex
-                st.rerun()
 
-        task_text = st.text_area(
-            "What task are you putting off or trying to start?",
-            value=st.session_state.get("task_input_draft", ""),
+        ta_composer = render_task_composer(
+            key_prefix="ta",
+            text_key="ta_task_textarea",
+            submit_key="ta_analyze_btn",
+            submit_label="Analyze Task",
             placeholder="Describe it naturally, e.g. 'I have an important assignment due Friday but don't know where to start.'",
-            height=105,
-            key="ta_task_textarea",
+            examples=examples,
         )
+
         extra_context = st.text_input(
             "Optional context (deadline, what feels hard, or distractions around you)",
             value=st.session_state.get("task_context_draft", ""),
-            placeholder="e.g., I keep switching to YouTube whenever I open the doc",
+            placeholder="e.g., I keep switching tabs whenever I open the document",
             key="ta_context_input",
         )
+        task_text = str(st.session_state.get("ta_task_textarea", "") or "")
 
-        col_btn, col_tr, col_pr, col_info = st.columns([1.25, 0.95, 0.95, 1.3])
-        with col_btn:
-            analyze_clicked = st.button("Analyze Task with Sarvam AI", type="primary", use_container_width=True, key="ta_analyze_btn")
+        col_tr, col_pr, col_spacer = st.columns([1.15, 1.15, 2.2])
         with col_tr:
-            tr_draft_clicked = st.button("🌐 Draft → English", use_container_width=True, key="ta_translate_draft_btn")
+            tr_draft_clicked = st.button("🌐 Translate Draft → English", use_container_width=True, key="ta_translate_draft_btn")
         with col_pr:
-            prism_clicked = st.button("⚡ Triage (Prism)", use_container_width=True, key="ta_prism_btn")
-        with col_info:
-            st.markdown(
-                '<div class="ds-muted" style="padding-top:8px;">105B analyzes · Prism triages.</div>',
-                unsafe_allow_html=True,
-            )
+            prism_clicked = st.button("Check Clarity & Priority", use_container_width=True, key="ta_prism_btn")
 
         if prism_clicked and task_text.strip():
-            with st.spinner("Running calibrated triage with Sarvam Prism…"):
+            with st.spinner("Checking task clarity and next best step…"):
                 try:
                     triage = DecisionService().evaluate_task(task_text, extra_context=extra_context)
                     st.session_state["last_prism_triage"] = triage.model_dump()
                 except (DecisionValidationError, SarvamServiceError) as exc:
-                    st.error(str(exc))
+                    st.error(sanitize_error_for_user(exc, context="clarity check"))
 
         p_res = st.session_state.get("last_prism_triage")
         if p_res:
-            clar_txt = f"Yes ({int(round(p_res['needs_clarification_prob']*100))}%)" if p_res.get("needs_clarification") else f"No ({int(round(p_res['needs_clarification_prob']*100))}%)"
+            clar_txt = "May help to add a few details" if p_res.get("needs_clarification") else "Clear enough to start"
+            rec_tool_title = friendly_tool_title(p_res.get("recommended_tool"))
             st.markdown(
                 f"""
                 <div class="ds-card" style="padding:10px 14px;border-color:rgba(245,158,11,0.38);background:rgba(15,23,42,0.78);margin-top:6px;">
                     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:4px;">
-                        <span class="ds-badge" style="color:#FCD34D;border-color:#F59E0B55;">⚡ sarvam-prism · {p_res.get('latency_ms', 0)} ms · {p_res.get('input_tokens', 0)} in / 0 out tokens</span>
-                        <span class="ds-badge">Advisory only — approval required</span>
+                        <span class="ds-badge" style="color:#FCD34D;border-color:#F59E0B55;">Quick Clarity Check</span>
+                        <span class="ds-badge">{html.escape(clar_txt)}</span>
                     </div>
                     <div style="font-size:0.84rem;color:#E2E8F0;line-height:1.6;">
-                        <strong>Category:</strong> <code>{html.escape(p_res['task_category'])}</code> ({int(round(p_res['task_category_prob']*100))}%) ·
-                        <strong>Tool Route:</strong> <code>{html.escape(p_res['recommended_tool'])}</code> ({int(round(p_res['recommended_tool_prob']*100))}%) ·
-                        <strong>Modality:</strong> <code>{html.escape(p_res['input_modality'])}</code> ({int(round(p_res['input_modality_prob']*100))}%)<br/>
-                        <strong>Ambiguity:</strong> {html.escape(p_res['ambiguity_label'])} ({p_res['ambiguity_score']}/4) ·
-                        <strong>Risk:</strong> {html.escape(p_res['risk_label'])} ({p_res['risk_score']}/3) ·
-                        <strong>Needs Clarification:</strong> {clar_txt}
+                        <strong>Suggested starting aid:</strong> {html.escape(rec_tool_title)} ·
+                        <strong>Clarity:</strong> {html.escape(str(p_res.get('ambiguity_label', 'Clear')).replace('_', ' ').title())} ·
+                        <strong>Scope risk:</strong> {html.escape(str(p_res.get('risk_label', 'Low')).replace('_', ' ').title())}
                     </div>
                 </div>
                 """,
@@ -1001,15 +575,19 @@ def render_task_analysis() -> None:
                     )
                     st.session_state["task_input_translation"] = t_res.model_dump()
                 except (TranslationValidationError, SarvamServiceError) as exc:
-                    st.error(f"{exc} Original draft preserved.")
+                    st.error(f"{sanitize_error_for_user(exc, context='translation')} Original draft preserved.")
 
         draft_tr = st.session_state.get("task_input_translation")
         if draft_tr and draft_tr.get("original_text"):
+            orig_lang = ALL_TRANSLATION_LANGUAGES.get(
+                str(draft_tr.get("detected_language") or draft_tr.get("source_language") or ""),
+                "Original",
+            )
             st.markdown(
                 f"""
                 <div class="ds-card" style="padding:10px 14px;border-color:rgba(56,189,248,0.35);margin-top:6px;">
                     <div class="ds-muted" style="font-size:0.75rem;margin-bottom:4px;">
-                        Original preserved ({html.escape(str(draft_tr.get('detected_language') or draft_tr.get('source_language', 'auto')))}):
+                        Original preserved ({html.escape(orig_lang)}):
                         {html.escape(draft_tr['original_text'])}
                     </div>
                     <div style="font-size:0.90rem;color:#F1F5F9;"><strong>English:</strong> {html.escape(draft_tr['translated_text'])}</div>
@@ -1017,34 +595,36 @@ def render_task_analysis() -> None:
                 """,
                 unsafe_allow_html=True,
             )
-            dt1, dt2 = st.columns([1.2, 2.8])
+            dt1, _dt2 = st.columns([1.2, 2.8])
             if dt1.button("Use English Draft", key="ta_apply_draft_tr", use_container_width=True):
                 st.session_state["task_input_draft"] = draft_tr["translated_text"]
                 st.session_state["ta_task_textarea"] = draft_tr["translated_text"]
                 st.rerun()
 
-        if analyze_clicked:
-            st.session_state["task_input_draft"] = task_text
-            st.session_state["ov_task_input_draft"] = task_text
+        if ta_composer and ta_composer.get("submitted"):
+            cleaned_ta = str(ta_composer["task_text"]).strip()
+            st.session_state["task_input_draft"] = cleaned_ta
+            st.session_state["ov_task_input_draft"] = cleaned_ta
             st.session_state["task_context_draft"] = extra_context
             analyzer = TaskAnalyzerService()
-            with st.spinner("Analyzing task structure and likely procrastination blocker…"):
+            with st.spinner("Understanding your task and what might be blocking progress…"):
                 try:
                     wf_ta.submit_task(
-                        task_text,
+                        cleaned_ta,
                         extra_context=extra_context,
-                        source_reference=st.session_state.get("doc_source_reference", ""),
+                        intake_source=str(ta_composer.get("intake_source") or "text"),  # type: ignore[arg-type]
+                        source_reference=str(ta_composer.get("source_reference") or ""),
                     )
-                    result, analysis_id = analyzer.analyze_task(task_text, extra_context=extra_context, save_to_db=True)
+                    result, analysis_id = analyzer.analyze_task(cleaned_ta, extra_context=extra_context, save_to_db=True)
                     payload = result.model_dump()
-                    payload["raw_task"] = task_text.strip()
+                    payload["raw_task"] = cleaned_ta
                     payload["analysis_id"] = analysis_id
                     st.session_state["last_analysis"] = payload
                     st.session_state["agent_plan"] = None
                     active_wf = wf_ta.record_analysis(
                         result,
                         analysis_id=analysis_id,
-                        raw_task=task_text.strip(),
+                        raw_task=cleaned_ta,
                         extra_context=extra_context,
                     )
                     ext_cur = st.session_state.get("last_doc_extraction")
@@ -1058,7 +638,7 @@ def render_task_analysis() -> None:
                             pass
                     st.success("Analysis ready. Review details below and click Confirm Task Analysis to continue.")
                 except (ValueError, WorkflowValidationError, WorkflowGateError, SarvamServiceError) as exc:
-                    st.error(str(exc))
+                    st.error(sanitize_error_for_user(exc, context="task analysis"))
 
         active_wf = wf_ta.get_active_task(reconcile=True)
         last = (
@@ -1082,17 +662,17 @@ def render_task_analysis() -> None:
             st.markdown(
                 f"""
                 <div class="ds-card" style="padding:12px 16px;border-color:rgba(99,102,241,0.35);">
-                    <div class="ds-card-title" style="margin-bottom:4px;">Automation vs. Your Action</div>
+                    <div class="ds-card-title" style="margin-bottom:4px;">What DoneSprint Prepares vs. Your Part</div>
                     <div class="ds-muted" style="font-size:0.84rem;">
-                        <strong>Can be automated:</strong> {html.escape('; '.join(route_preview.agent_can_do) or 'Guidance & checklist creation')}<br/>
-                        <strong>Requires you:</strong> {html.escape('; '.join(route_preview.user_must_do) or 'Reviewing outputs & completing manual steps')}
+                        <strong>DoneSprint prepares:</strong> {html.escape('; '.join(route_preview.agent_can_do) or 'Guidance & checklist creation')}<br/>
+                        <strong>Your part:</strong> {html.escape('; '.join(route_preview.user_must_do) or 'Reviewing outputs & completing manual steps')}
                     </div>
                 </div>
                 """,
                 unsafe_allow_html=True,
             )
 
-            with st.expander("✏️ Edit Analysis Details Before Confirming (invalidates any prior plan)"):
+            with st.expander("✏️ Edit Analysis Details Before Confirming"):
                 ed_sum = st.text_input("Objective / summary", value=str(last.get("task_summary", "")), key="ta_ed_sum")
                 ed_blk = st.selectbox(
                     "Detected blocker",
@@ -1102,9 +682,9 @@ def render_task_analysis() -> None:
                     else len(ALLOWED_BLOCKERS) - 1,
                     key="ta_ed_blk",
                 )
-                ed_int = st.text_input("Recommended intervention", value=str(last.get("recommended_intervention", "")), key="ta_ed_int")
+                ed_int = st.text_input("Recommended approach", value=str(last.get("recommended_intervention", "")), key="ta_ed_int")
                 ed_fa = st.text_input("First actionable step", value=str(last.get("first_action", "")), key="ta_ed_fa")
-                ed_sc = st.text_input("Measurable success criteria", value=str(last.get("success_criteria", "")), key="ta_ed_sc")
+                ed_sc = st.text_input("How we know it's done", value=str(last.get("success_criteria", "")), key="ta_ed_sc")
                 if st.button("Save Analysis Edits", key="ta_save_edits_btn"):
                     try:
                         updated_wf = wf_ta.edit_analysis(
@@ -1125,7 +705,7 @@ def render_task_analysis() -> None:
                         st.session_state["agent_plan"] = None
                         st.rerun()
                     except (WorkflowGateError, WorkflowValidationError) as exc:
-                        st.error(str(exc))
+                        st.error(sanitize_error_for_user(exc, context="updating analysis"))
 
             is_confirmed = bool(active_wf and active_wf.analysis_confirmed)
             ac_gate = wf_ta.validate_navigation("action_center")
@@ -1134,7 +714,7 @@ def render_task_analysis() -> None:
             if is_confirmed:
                 st.success("✓ Task Analysis confirmed. You can now open Stage 3 (AI Action Center).")
             else:
-                st.info("Review the diagnosis above and click **Confirm Task Analysis** to unlock AI Action Center.")
+                st.info("Review the breakdown above and click **Confirm Task Analysis** to unlock AI Action Center.")
 
             suggested = last.get("suggested_action_tool", "none")
             if suggested == "none":
@@ -1151,7 +731,7 @@ def render_task_analysis() -> None:
                             wf_ta.confirm_analysis()
                             st.rerun()
                         except WorkflowGateError as exc:
-                            st.error(str(exc))
+                            st.error(sanitize_error_for_user(exc, context="confirming analysis"))
                 else:
                     if st.button("Proceed to 3. AI Action Center →", type="primary", use_container_width=True, key="ta_go_ac_btn"):
                         if has_reg_tool:
@@ -1160,9 +740,9 @@ def render_task_analysis() -> None:
                         navigate_to("action_center")
                         st.rerun()
             with act_c2:
-                tool_label = reg.get(suggested).display_name if has_reg_tool else "AI Action Center"
+                btn_txt = friendly_tool_button(suggested) if has_reg_tool else "Open AI Action Center →"
                 if st.button(
-                    f"Plan Deliverable: {tool_label} →",
+                    btn_txt,
                     disabled=not ac_gate.allowed,
                     help=None if ac_gate.allowed else ac_gate.reason,
                     use_container_width=True,
@@ -1190,21 +770,21 @@ def render_task_analysis() -> None:
 
     with tab_blocker:
         st.markdown(
-            '<div class="ds-muted" style="margin-bottom:10px;">Run the standalone 8-category Procrastination Detection Engine: '
+            '<div class="ds-muted" style="margin-bottom:10px;">Quickly identify why a task feels stuck across 8 common patterns: '
             + " · ".join(f"<strong>{html.escape(b)}</strong>" for b in ALLOWED_BLOCKERS)
             + "</div>",
             unsafe_allow_html=True,
         )
         b_task = st.text_input("Task you're avoiding", placeholder="e.g., Write my resume summary", key="bd_task")
         b_note = st.text_input("What happens when you try to start?", placeholder="e.g., I keep rewriting the first sentence and closing the tab", key="bd_note")
-        if st.button("Detect Blocker", type="primary", key="bd_run_btn"):
+        if st.button("Check What's Blocking Me", type="primary", key="bd_run_btn"):
             detector = ProcrastinationDetectorService()
-            with st.spinner("Classifying blocker…"):
+            with st.spinner("Identifying what might be getting in the way…"):
                 try:
                     report = detector.detect_blocker(b_task, feeling_note=b_note)
                     st.session_state["last_blocker_report"] = report.model_dump()
                 except (ValueError, SarvamServiceError) as exc:
-                    st.error(str(exc))
+                    st.error(sanitize_error_for_user(exc, context="blocker check"))
 
         brep = st.session_state.get("last_blocker_report")
         if brep:
@@ -1213,15 +793,15 @@ def render_task_analysis() -> None:
     with tab_recent:
         rows = TaskAnalyzerService().get_recent_analyses(limit=15)
         if not rows:
-            st.info("No saved task analyses yet. Run your first analysis in the first tab.")
+            st.info("No saved task analyses yet. Analyze your first task in the first tab.")
         else:
             for r in rows:
                 with st.expander(f"{r['task_summary'][:80]} — {r['detected_blocker']} ({_format_timestamp(r['created_at'])})"):
                     st.write(f"**Original input:** {r['raw_task']}")
                     st.write(f"**First action:** {r['first_action']}")
-                    st.write(f"**Intervention:** {r['recommended_intervention']}")
-                    st.write(f"**Success criteria:** {r['success_criteria']}")
-                    if st.button("Load into Task Intake / Re-Analyze", key=f"ta_load_{r['id']}"):
+                    st.write(f"**Approach:** {r['recommended_intervention']}")
+                    st.write(f"**Goal:** {r['success_criteria']}")
+                    if st.button("Open & Re-Analyze Task", key=f"ta_load_{r['id']}"):
                         wf_ta.submit_task(r["raw_task"], force_new=True)
                         st.session_state["task_input_draft"] = r["raw_task"]
                         st.session_state["ov_task_input_draft"] = r["raw_task"]
@@ -1238,17 +818,7 @@ def render_task_analysis() -> None:
 
 
 def _step_status_badge_html(status: str) -> str:
-    styles = {
-        "proposed": ("#94A3B8", "rgba(148,163,184,0.14)", "Proposed"),
-        "approved": ("#38BDF8", "rgba(56,189,248,0.14)", "Approved"),
-        "running": ("#A5B4FC", "rgba(99,102,241,0.18)", "Running"),
-        "completed": ("#FCD34D", "rgba(245,158,11,0.14)", "Completed (Verifying)"),
-        "verified": ("#10B981", "rgba(16,185,129,0.16)", "Verified"),
-        "failed": ("#FB7185", "rgba(251,113,133,0.16)", "Failed"),
-        "rejected": ("#94A3B8", "rgba(100,116,139,0.14)", "Rejected"),
-        "skipped": ("#F59E0B", "rgba(245,158,11,0.12)", "Skipped"),
-    }
-    fg, bg, label = styles.get(status, ("#94A3B8", "rgba(148,163,184,0.14)", status.title()))
+    label, fg, bg = friendly_status(status)
     return (
         f'<span class="ds-badge" style="color:{fg};background:{bg};border-color:{fg}55;">'
         f"{html.escape(label)}</span>"
@@ -1263,10 +833,10 @@ def _render_agent_plan_tab(engine: ActionEngineService) -> None:
     st.markdown(
         """
         <div class="ds-card" style="padding:14px 16px;">
-            <div class="ds-card-title">Multi-Step Execution Agent (Stage 3 Plan → Stage 4 Approval → Stage 5 Execute &amp; Verify)</div>
+            <div class="ds-card-title">Action Plan &amp; Approvals</div>
             <div class="ds-muted">
-                Build a plan from your confirmed Task Analysis, review &amp; decide every approval-required step,
-                then execute sequentially and verify every output before Focus Sprint.
+                Build your action plan from your confirmed Task Analysis, review each step,
+                and approve before saving any files.
             </div>
         </div>
         """,
@@ -1279,7 +849,6 @@ def _render_agent_plan_tab(engine: ActionEngineService) -> None:
     # Sub-stage visual indicator for Stages 3 -> 4 -> 5
     app_gate = wf.validate_navigation("approval")
     exec_gate = wf.validate_navigation("execution")
-    sprint_gate = wf.validate_navigation("focus_sprint")
     cur_subtab = st.session_state.get("action_center_subtab", "plan")
 
     sc1, sc2, sc3 = st.columns(3)
@@ -1318,24 +887,24 @@ def _render_agent_plan_tab(engine: ActionEngineService) -> None:
         else st.session_state.get("action_prefill_topic", "")
     )
     goal_input = st.text_area(
-        "Confirmed goal for execution planning",
+        "What you want to complete",
         value=default_goal,
         placeholder="e.g., Prepare me for a Python backend interview AND create a 5-day revision study plan",
         height=88,
         key="agent_goal_input",
     )
     goal_ctx = st.text_input(
-        "Optional constraints (deadline, stack, level)",
-        placeholder="e.g., Intermediate level, 45 min/day, focus on FastAPI and SQL",
+        "Optional preferences (deadline, focus areas, experience level)",
+        placeholder="e.g., Intermediate level, 45 min/day, focus on APIs and SQL",
         key="agent_goal_context",
     )
 
     pc1, pc2 = st.columns([1.4, 1])
     with pc1:
-        plan_clicked = st.button("Create Multi-Step Agent Plan", type="primary", use_container_width=True, key="agent_create_plan_btn")
+        plan_clicked = st.button("Build My Action Plan", type="primary", use_container_width=True, key="agent_create_plan_btn")
     with pc2:
         if st.session_state.get("agent_plan"):
-            if st.button("Clear Current Plan", use_container_width=True, key="agent_clear_plan_btn"):
+            if st.button("Start Fresh Plan", use_container_width=True, key="agent_clear_plan_btn"):
                 st.session_state["agent_plan"] = None
                 st.rerun()
 
@@ -1344,7 +913,7 @@ def _render_agent_plan_tab(engine: ActionEngineService) -> None:
         if not ac_gate.allowed:
             st.error(ac_gate.reason)
         else:
-            with st.spinner("Planning validated multi-step execution with Sarvam AI…"):
+            with st.spinner("Putting together your step-by-step action plan…"):
                 try:
                     ctx_extra = goal_ctx.strip()
                     if active_wf and active_wf.analysis_summary:
@@ -1355,10 +924,10 @@ def _render_agent_plan_tab(engine: ActionEngineService) -> None:
                     wf.attach_plan(plan)
                     st.session_state["agent_plan"] = plan.model_dump()
                     st.session_state["action_center_subtab"] = "approval"
-                    st.success(f"Created validated {len(plan.steps)}-step plan. Decide approvals below before execution.")
+                    st.success(f"Your {len(plan.steps)}-step action plan is ready. Review and approve steps below.")
                     st.rerun()
                 except (OrchestrationError, WorkflowGateError, SarvamServiceError) as exc:
-                    st.error(str(exc))
+                    st.error(sanitize_error_for_user(exc, context="planning"))
 
     raw_plan = st.session_state.get("agent_plan")
     if not raw_plan and active_wf and active_wf.plan_id and active_wf.plan_exists:
@@ -1369,14 +938,16 @@ def _render_agent_plan_tab(engine: ActionEngineService) -> None:
         return
 
     plan = AgentPlan.model_validate(raw_plan)
-    order_str = " → ".join(plan.execution_order)
+    step_title_by_id = {s.step_id: s.title for s in plan.steps}
+    step_num_by_id = {s.step_id: f"Step {i}" for i, s in enumerate(plan.steps, 1)}
+    order_str = " → ".join(step_num_by_id.get(sid, sid) for sid in plan.execution_order)
+    plan_status_lbl, p_fg, p_bg = friendly_status(plan.status)
     st.markdown(
         f"""
         <div class="ds-card" style="border-color:rgba(99,102,241,0.42);margin-top:12px;">
             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px;">
-                <span class="ds-badge" style="color:#A5B4FC;border-color:#6366F155;">Plan ID: {html.escape(plan.plan_id)}</span>
-                <span class="ds-badge">Status: {html.escape(plan.status.replace('_', ' ').title())}</span>
-                <span class="ds-badge">Order: {html.escape(order_str)}</span>
+                <span class="ds-badge" style="color:{p_fg};background:{p_bg};border-color:{p_fg}55;">{html.escape(plan_status_lbl)}</span>
+                <span class="ds-badge">{len(plan.steps)} step(s) · {html.escape(order_str)}</span>
             </div>
             <div style="font-weight:700;color:#F8FAFC;margin-bottom:4px;">{html.escape(plan.goal)}</div>
             <div class="ds-muted">{html.escape(plan.summary)}</div>
@@ -1397,8 +968,8 @@ def _render_agent_plan_tab(engine: ActionEngineService) -> None:
         tr_cache: dict[str, dict[str, Any]] = st.session_state.setdefault("translation_cache", {})
         tr_sig = _translation_sig(tr_prefs, f"agent_plan_{plan.plan_id}", plan.goal + str(len(plan.steps)))
         lang_short = ALL_TRANSLATION_LANGUAGES.get(target_lang, target_lang).split(" ")[0]
-        if st.button(f"🌐 Translate Plan Prose → {lang_short}", key=f"tr_plan_{plan.plan_id}"):
-            with st.spinner(f"Translating plan display text to {lang_short} (tools & args stay unchanged)…"):
+        if st.button(f"🌐 Translate Plan → {lang_short}", key=f"tr_plan_{plan.plan_id}"):
+            with st.spinner(f"Translating your plan to {lang_short}…"):
                 try:
                     t_plan, t_meta = TranslationService().translate_agent_plan(plan.model_dump(), target_language=target_lang)
                     tr_cache[tr_sig] = {
@@ -1410,20 +981,20 @@ def _render_agent_plan_tab(engine: ActionEngineService) -> None:
                     }
                     st.session_state["translation_cache"] = tr_cache
                 except (TranslationValidationError, SarvamServiceError) as exc:
-                    st.error(f"{exc} Original plan preserved.")
+                    st.error(f"{sanitize_error_for_user(exc, context='translation')} Original plan preserved.")
         tp_entry = tr_cache.get(tr_sig)
         if tp_entry:
             tp = tp_entry["data"]
             step_rows = "".join(
-                f"<li style='margin-bottom:4px;color:#E2E8F0;font-size:0.84rem;'><strong>{html.escape(sid)}</strong> — {html.escape(info['title'])}: {html.escape(info['rationale'])}</li>"
+                f"<li style='margin-bottom:4px;color:#E2E8F0;font-size:0.84rem;'><strong>{html.escape(step_num_by_id.get(sid, 'Step'))}</strong> — {html.escape(info['title'])}: {html.escape(info['rationale'])}</li>"
                 for sid, info in (tp.get("steps") or {}).items()
             )
+            lang_disp = ALL_TRANSLATION_LANGUAGES.get(str(tp_entry.get("target_language") or ""), str(tp_entry.get("target_language") or ""))
             st.markdown(
                 f"""
                 <div class="ds-card" style="padding:12px 14px;border-color:rgba(56,189,248,0.38);background:rgba(15,23,42,0.78);margin-bottom:10px;">
                     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
-                        <span class="ds-badge" style="color:#7DD3FC;border-color:#38BDF855;">Display Translation · {html.escape(tp_entry['target_language'])}</span>
-                        <span class="ds-badge">{html.escape(tp_entry['model'])} · {tp_entry['latency_ms']} ms · tool names &amp; JSON untouched</span>
+                        <span class="ds-badge" style="color:#7DD3FC;border-color:#38BDF855;">Translated Plan · {html.escape(lang_disp)}</span>
                     </div>
                     <div style="font-weight:700;color:#F8FAFC;margin-bottom:4px;">{html.escape(tp.get('goal', ''))}</div>
                     <div class="ds-muted" style="margin-bottom:6px;">{html.escape(tp.get('summary', ''))}</div>
@@ -1433,56 +1004,44 @@ def _render_agent_plan_tab(engine: ActionEngineService) -> None:
                 unsafe_allow_html=True,
             )
 
-    if st.button("⚡ Score Plan Quality & Risk (Prism)", key=f"prism_plan_{plan.plan_id}"):
-        with st.spinner("Evaluating plan quality and risk with Sarvam Prism…"):
+    if st.button("Check Plan Quality & Scope", key=f"prism_plan_{plan.plan_id}"):
+        with st.spinner("Reviewing plan quality and realism…"):
             try:
                 pq = DecisionService().evaluate_plan_quality(plan.model_dump())
                 st.session_state["last_prism_plan_score"] = {"plan_id": plan.plan_id, **pq.model_dump()}
             except (DecisionValidationError, SarvamServiceError) as exc:
-                st.error(str(exc))
+                st.error(sanitize_error_for_user(exc, context="plan check"))
 
     p_score = st.session_state.get("last_prism_plan_score")
     if p_score and p_score.get("plan_id") == plan.plan_id:
-        rev_lbl = "Recommended" if p_score.get("needs_human_review") else "Standard"
+        rev_lbl = "Suggested review" if p_score.get("needs_human_review") else "Ready to proceed"
         st.markdown(
             f"""
             <div class="ds-card" style="padding:10px 14px;border-color:rgba(245,158,11,0.38);background:rgba(15,23,42,0.78);margin-bottom:10px;">
-                <span class="ds-badge" style="color:#FCD34D;border-color:#F59E0B55;">⚡ sarvam-prism · {p_score.get('latency_ms', 0)} ms</span>
-                <span class="ds-badge">Quality: {p_score['plan_quality_score']}/4 ({html.escape(p_score['plan_quality_label'])})</span>
-                <span class="ds-badge">Realistic: {int(round(p_score['scope_realistic_prob']*100))}%</span>
+                <span class="ds-badge" style="color:#FCD34D;border-color:#F59E0B55;">Plan Check</span>
+                <span class="ds-badge">Quality: {html.escape(p_score['plan_quality_label'])}</span>
+                <span class="ds-badge">Realistic scope: {int(round(p_score['scope_realistic_prob']*100))}%</span>
                 <span class="ds-badge">Risk: {html.escape(p_score['risk_label'])}</span>
-                <span class="ds-badge">Review: {rev_lbl} · Never auto-executes</span>
+                <span class="ds-badge">{rev_lbl}</span>
             </div>
             """,
             unsafe_allow_html=True,
         )
 
-    for step in plan.steps:
+    for idx, step in enumerate(plan.steps, 1):
         badge = _step_status_badge_html(step.status)
-        deps_txt = ", ".join(step.depends_on) if step.depends_on else "None"
-        side_effect_desc = (
-            "workspace file move (approval required)"
-            if step.tool_name == "organize_workspace_files"
-            else (
-                "workspace read + report save (approval required)"
-                if step.tool_name == "audit_project_workspace"
-                else (
-                    "checklist persistence (approval required)"
-                    if step.tool_name == "execute_checklist"
-                    else "file save (approval required)"
-                )
-            )
-        )
+        deps_friendly = ", ".join(step_title_by_id.get(d, "earlier step") for d in step.depends_on)
+        tool_friendly = friendly_tool_title(step.tool_name)
+        dep_note = f" · After: {html.escape(deps_friendly)}" if deps_friendly else ""
         st.markdown(
             f"""
             <div class="ds-card" style="padding:14px 16px;margin-bottom:8px;">
                 <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-                    <div style="font-weight:700;color:#F1F5F9;">{html.escape(step.step_id)} · {html.escape(step.title)}</div>
+                    <div style="font-weight:700;color:#F1F5F9;">Step {idx} · {html.escape(step.title)}</div>
                     <div>{badge}</div>
                 </div>
                 <div class="ds-muted" style="margin-top:5px;font-size:0.81rem;">
-                    Tool: <code>{html.escape(step.tool_name)}</code> · Depends on: <code>{html.escape(deps_txt)}</code>
-                    · Side effect: <strong>{side_effect_desc}</strong>
+                    {html.escape(tool_friendly)}{dep_note} · {'Needs your approval before saving' if step.requires_approval else 'Automatic step'}
                 </div>
                 <div class="ds-card-body" style="margin-top:6px;font-size:0.85rem;">{html.escape(step.rationale)}</div>
             </div>
@@ -1490,64 +1049,82 @@ def _render_agent_plan_tab(engine: ActionEngineService) -> None:
             unsafe_allow_html=True,
         )
 
-        with st.expander(f"Inspect / edit arguments & verification for {step.step_id}"):
-            st.json(step.arguments)
-            edited_args_raw = st.text_area(
-                "Edit action inputs (JSON — changing an approved step requires fresh approval)",
-                value=json.dumps(step.arguments, indent=2),
-                height=120,
-                key=f"ag_edit_args_{plan.plan_id}_{step.step_id}",
-            )
-            if st.button(f"Update Inputs ({step.step_id})", key=f"ag_save_args_{plan.plan_id}_{step.step_id}"):
+        with st.expander(f"Review or customize details · Step {idx}"):
+            edited_args: dict[str, Any] = dict(step.arguments)
+            for arg_k, arg_v in step.arguments.items():
+                lbl = friendly_argument_label(arg_k)
+                wkey = f"ag_ed_{plan.plan_id}_{step.step_id}_{arg_k}"
+                if isinstance(arg_v, bool):
+                    edited_args[arg_k] = st.checkbox(lbl, value=arg_v, key=wkey)
+                elif isinstance(arg_v, int):
+                    edited_args[arg_k] = int(st.number_input(lbl, value=arg_v, step=1, key=wkey))
+                elif isinstance(arg_v, float):
+                    edited_args[arg_k] = float(st.number_input(lbl, value=arg_v, key=wkey))
+                elif isinstance(arg_v, list):
+                    joined = "\n".join(str(x) for x in arg_v)
+                    txt_val = st.text_area(f"{lbl} (one per line)", value=joined, height=76, key=wkey)
+                    edited_args[arg_k] = [ln.strip() for ln in txt_val.splitlines() if ln.strip()]
+                else:
+                    s_val = "" if arg_v is None else str(arg_v)
+                    if len(s_val) > 90:
+                        edited_args[arg_k] = st.text_area(lbl, value=s_val, height=84, key=wkey)
+                    else:
+                        edited_args[arg_k] = st.text_input(lbl, value=s_val, key=wkey)
+
+            if st.button(f"Save Changes to Step {idx}", key=f"ag_save_args_{plan.plan_id}_{step.step_id}"):
                 try:
-                    parsed_args = json.loads(edited_args_raw)
-                    if not isinstance(parsed_args, dict):
-                        raise ValueError("Action inputs must be a JSON object.")
                     updated_plan, _ = wf.invalidate_step_approval_on_edit(
                         orchestrator,
                         plan,
                         step.step_id,
-                        parsed_args,
+                        edited_args,
                     )
                     st.session_state["agent_plan"] = updated_plan.model_dump()
-                    st.info("Action inputs updated. Please approve this step before executing.")
+                    st.info("Step details updated. Please review and approve before running.")
                     st.rerun()
-                except (ValueError, json.JSONDecodeError, OrchestrationError, ToolRegistryError) as exc:
-                    st.error(f"Could not update action inputs: {exc}")
+                except (ValueError, OrchestrationError, ToolRegistryError) as exc:
+                    st.error(sanitize_error_for_user(exc, context="updating step details"))
 
             if step.verification:
-                st.write(f"**Verification:** {step.verification.summary}")
-                for chk in step.verification.checks:
-                    mark = "✅" if chk.passed else "❌"
-                    st.caption(f"{mark} `{chk.name}` — {chk.detail}")
+                if step.verification.verified:
+                    st.success("Verified — the generated result passed all checks.")
+                else:
+                    st.warning("Verification incomplete — please review this step.")
+                if is_developer_mode():
+                    st.caption(step.verification.summary)
+                    for chk in step.verification.checks:
+                        mark = "✅" if chk.passed else "❌"
+                        st.caption(f"{mark} `{chk.name}` — {chk.detail}")
             if step.error:
-                st.error(step.error)
+                st.error(sanitize_error_for_user(step.error, context="step execution"))
             if step.filename and step.saved_path:
                 from app.workspace_ui import render_artifact_downloads
 
-                st.caption(f"Saved file: `generated/{step.filename}`")
                 render_artifact_downloads(
                     step.saved_path,
                     filename=step.filename,
                     key_prefix=f"ag_step_{plan.plan_id}_{step.step_id}",
                     show_preview=True,
+                    display_title=friendly_deliverable_title(step.filename, tool_name=step.tool_name, fallback=step.title),
+                    description=friendly_tool_description(step.tool_name),
+                    tool_name=step.tool_name,
                 )
 
         if step.status == "proposed":
             sc1, sc2, _ = st.columns([1, 1, 2])
-            if sc1.button(f"Approve {step.step_id}", key=f"ag_app_{step.step_id}", use_container_width=True):
+            if sc1.button(f"Approve Step {idx}", key=f"ag_app_{step.step_id}", use_container_width=True):
                 plan = orchestrator.approve_step(plan, step.step_id)
                 wf.sync_plan_state(plan)
                 st.session_state["agent_plan"] = plan.model_dump()
                 st.rerun()
-            if sc2.button(f"Reject {step.step_id}", key=f"ag_rej_{step.step_id}", use_container_width=True):
+            if sc2.button(f"Decline Step {idx}", key=f"ag_rej_{step.step_id}", use_container_width=True):
                 plan = orchestrator.reject_step(plan, step.step_id)
                 wf.sync_plan_state(plan)
                 st.session_state["agent_plan"] = plan.model_dump()
                 st.rerun()
         elif step.status in ("failed", "skipped"):
             rc1, _ = st.columns([1.2, 2.8])
-            if rc1.button(f"↻ Retry {step.step_id}", key=f"ag_retry_{step.step_id}", use_container_width=True):
+            if rc1.button(f"↻ Try Step {idx} Again", key=f"ag_retry_{step.step_id}", use_container_width=True):
                 plan = orchestrator.retry_step(plan, step.step_id)
                 wf.sync_plan_state(plan)
                 st.session_state["agent_plan"] = plan.model_dump()
@@ -1555,8 +1132,11 @@ def _render_agent_plan_tab(engine: ActionEngineService) -> None:
 
     incomplete = orchestrator.summarize_incomplete_steps(plan)
     if incomplete and plan.status in ("partial", "failed"):
-        lines_txt = "\n".join(f"- **`{i['step_id']}`** ({i['status']}): {i['reason']}" for i in incomplete)
-        st.warning(f"**Incomplete steps reported honestly ({len(incomplete)}):**\n{lines_txt}")
+        lines_txt = "\n".join(
+            f"- **{step_title_by_id.get(i['step_id'], 'Step')}** ({friendly_status_label(i['status'])}): {sanitize_error_for_user(i['reason'], context='step')}"
+            for i in incomplete
+        )
+        st.warning(f"**Some steps still need attention ({len(incomplete)}):**\n{lines_txt}")
 
     has_proposed = any(s.status == "proposed" for s in plan.steps)
     has_approved = any(s.status == "approved" for s in plan.steps)
@@ -1564,7 +1144,7 @@ def _render_agent_plan_tab(engine: ActionEngineService) -> None:
     ac1, ac2, ac3 = st.columns(3)
     with ac1:
         if has_proposed:
-            if st.button("Approve All Proposed", use_container_width=True, key="agent_approve_all"):
+            if st.button("Approve All Steps", use_container_width=True, key="agent_approve_all"):
                 plan = orchestrator.approve_all_proposed(plan)
                 wf.sync_plan_state(plan)
                 st.session_state["agent_plan"] = plan.model_dump()
@@ -1573,14 +1153,14 @@ def _render_agent_plan_tab(engine: ActionEngineService) -> None:
     with ac2:
         if has_approved:
             if st.button(
-                "▶ Execute & Verify" if exec_gate_now.allowed else "🔒 Complete Pending Approvals First",
+                "▶ Run Approved Steps" if exec_gate_now.allowed else "🔒 Decide All Approvals First",
                 type="primary",
                 disabled=not exec_gate_now.allowed,
                 help=None if exec_gate_now.allowed else exec_gate_now.reason,
                 use_container_width=True,
                 key="agent_exec_btn",
             ):
-                with st.spinner("Executing approved steps sequentially and verifying outputs…"):
+                with st.spinner("Working on your approved steps and checking the results…"):
                     updated = orchestrator.execute_approved_steps(plan)
                     wf.sync_plan_state(updated)
                     st.session_state["agent_plan"] = updated.model_dump()
@@ -1588,17 +1168,17 @@ def _render_agent_plan_tab(engine: ActionEngineService) -> None:
                 st.rerun()
     with ac3:
         if has_proposed or has_approved:
-            if st.button("Cancel Pending Steps", use_container_width=True, key="agent_cancel_btn"):
+            if st.button("Cancel Remaining Steps", use_container_width=True, key="agent_cancel_btn"):
                 plan = orchestrator.cancel_plan(plan)
                 wf.sync_plan_state(plan)
                 st.session_state["agent_plan"] = plan.model_dump()
-                st.info("Cancelled all pending steps; verified outputs remain intact.")
+                st.info("Cancelled remaining pending steps; completed documents are kept safe.")
                 st.rerun()
 
     # Stage 6 handoff once Stage 5 execution & verification has reached terminal state
     sprint_gate_now = wf.validate_navigation("focus_sprint")
     if sprint_gate_now.allowed:
-        st.success("✓ Execution & Verification stage complete. Stage 6 (Focus Sprint) and Stage 7 (History) are unlocked.")
+        st.success("✓ Your plan steps are complete. Focus Sprint and History are now unlocked.")
         hc1, hc2 = st.columns(2)
         if hc1.button("Proceed to 6. Focus Sprint →", type="primary", use_container_width=True, key="ac_go_sprint_btn"):
             if active_wf and active_wf.analysis_summary:
@@ -1615,40 +1195,35 @@ def _render_agent_plan_tab(engine: ActionEngineService) -> None:
 
 def _render_agent_history_section(history: HistoryService) -> None:
     st.markdown("<div style='height: 16px;'></div>", unsafe_allow_html=True)
-    st.markdown('<div class="ds-card-title">Previous Agent Executions, Approvals &amp; Logs</div>', unsafe_allow_html=True)
+    st.markdown('<div class="ds-card-title">Recent Action Plans</div>', unsafe_allow_html=True)
     saved_plans = history.list_agent_plans(limit=15)
     if not saved_plans:
-        st.caption("No persisted multi-step agent plans yet. Create a plan above to save execution history.")
+        st.caption("No saved action plans yet. Build a plan above to get started.")
         return
 
     for row in saved_plans:
         hdr = (
-            f"{row['plan_id']} · {row['goal'][:60]}  ·  {row['status'].upper()}  ·  "
-            f"{row.get('verified_steps', 0)}/{row.get('total_steps', 0)} verified  ·  {_format_timestamp(row['created_at'])}"
+            f"{row['goal'][:64]}  ·  {friendly_status_label(row['status'])}  ·  "
+            f"{row.get('verified_steps', 0)}/{row.get('total_steps', 0)} completed  ·  {_format_timestamp(row['created_at'])}"
         )
         with st.expander(hdr):
             detail = history.get_agent_plan_detail(row["plan_id"])
             if not detail:
                 continue
             st.write(f"**Summary:** {detail['summary']}")
-            st.write(f"**Execution order:** `{' → '.join(detail['execution_order'])}`")
-            for st_row in detail.get("steps", []):
-                ver_txt = ""
-                if st_row.get("verification"):
-                    ver_txt = f" — {st_row['verification'].get('summary', '')}"
-                err_txt = f" (Error: {st_row['error']})" if st_row.get("error") else ""
-                st.write(
-                    f"- **`{st_row['step_id']}`** ({st_row['tool_name']}) → **{st_row['status'].upper()}**{ver_txt}{err_txt}"
-                )
-            if detail.get("approvals"):
-                st.markdown("**Approval Audit Log:**")
+            for idx, st_row in enumerate(detail.get("steps", []), 1):
+                st_lbl = friendly_status_label(st_row.get("status"))
+                t_lbl = friendly_tool_title(st_row.get("tool_name"))
+                st.write(f"- **Step {idx}** ({t_lbl}) — {st_lbl}")
+            if is_developer_mode() and detail.get("approvals"):
+                st.markdown("**Approval Audit Log (Developer):**")
                 for ap in detail["approvals"]:
                     st.caption(
                         f"• `{ap['step_id']}` → **{ap['decision']}** at {_format_timestamp(ap['decided_at'])}"
                         + (f" ({ap['reason']})" if ap.get("reason") else "")
                     )
-            if detail.get("execution_logs"):
-                st.markdown("**Structured Execution Log:**")
+            if is_developer_mode() and detail.get("execution_logs"):
+                st.markdown("**Structured Execution Log (Developer):**")
                 for lg in detail["execution_logs"]:
                     sid_lbl = f"`{lg['step_id']}` " if lg.get("step_id") else ""
                     st.caption(
@@ -1656,7 +1231,7 @@ def _render_agent_history_section(history: HistoryService) -> None:
                     )
             bc1, bc2 = st.columns([1.4, 1])
             with bc1:
-                if st.button("Attach Plan to Current Confirmed Task", key=f"ag_hist_load_{row['plan_id']}", use_container_width=True):
+                if st.button("Open Plan for Current Task", key=f"ag_hist_load_{row['plan_id']}", use_container_width=True):
                     loaded_plan = AgentPlan.model_validate(
                         {
                             "plan_id": detail["plan_id"],
@@ -1673,13 +1248,13 @@ def _render_agent_history_section(history: HistoryService) -> None:
                         st.session_state["agent_plan"] = loaded_plan.model_dump()
                         st.rerun()
                     except WorkflowGateError as exc:
-                        st.error(str(exc))
+                        st.error(sanitize_error_for_user(exc, context="loading plan"))
             with bc2:
-                if st.button("Delete Plan Record", key=f"ag_hist_del_{row['plan_id']}", use_container_width=True):
+                if st.button("Remove Plan", key=f"ag_hist_del_{row['plan_id']}", use_container_width=True):
                     history.delete_agent_plan(row["plan_id"])
                     if (st.session_state.get("agent_plan") or {}).get("plan_id") == row["plan_id"]:
                         st.session_state["agent_plan"] = None
-                    st.success("Deleted persisted agent plan record.")
+                    st.success("Plan removed.")
                     st.rerun()
 
 
@@ -1715,14 +1290,16 @@ def render_action_center() -> None:
                 selected = st.session_state.get("action_prefill_tool") == tool.name
                 border = "#6366F1" if selected else "rgba(148,163,184,0.16)"
                 bg = "rgba(99,102,241,0.14)" if selected else "rgba(17,24,39,0.85)"
-                badge_txt = "WORKSPACE" if tool.tool_kind == "workspace" else "DELIVERABLE"
+                badge_txt = "WORKSPACE ACTION" if tool.tool_kind == "workspace" else "DOCUMENT & PLAN"
+                card_label = friendly_tool_title(tool.name)
+                card_desc = friendly_tool_description(tool.name)
                 with tcols[idx]:
                     st.markdown(
                         f"""
                         <div class="ds-card" style="border-color:{border};background:{bg};padding:12px 14px;min-height:118px;margin-bottom:8px;">
                             <div style="font-size:0.65rem;letter-spacing:0.06em;color:#93C5FD;font-weight:700;">{badge_txt}</div>
-                            <div style="font-weight:700;color:#F8FAFC;font-size:0.88rem;margin-top:2px;">{html.escape(tool.display_name)}</div>
-                            <div class="ds-muted" style="font-size:0.77rem;margin-top:4px;">{html.escape(tool.description)}</div>
+                            <div style="font-weight:700;color:#F8FAFC;font-size:0.88rem;margin-top:2px;">{html.escape(card_label)}</div>
+                            <div class="ds-muted" style="font-size:0.77rem;margin-top:4px;">{html.escape(card_desc)}</div>
                         </div>
                         """,
                         unsafe_allow_html=True,
@@ -1734,10 +1311,10 @@ def render_action_center() -> None:
             else 0
         )
         chosen_tool = st.selectbox(
-            "Select controlled tool",
+            "Choose what to create",
             options=tool_names,
             index=default_idx,
-            format_func=lambda k: reg.get(k).display_name,
+            format_func=lambda k: friendly_tool_title(k),
             key="ac_tool_select",
         )
         st.session_state["action_prefill_tool"] = chosen_tool
@@ -1761,11 +1338,11 @@ def render_action_center() -> None:
                 }
             elif chosen_tool == "create_project_readme":
                 c1, c2 = st.columns(2)
-                pname = c1.text_input("Project name", value=prefill_topic[:60], placeholder="e.g., DoneSprint AI")
-                stack = c2.text_input("Tech stack", placeholder="e.g., Python, Streamlit, SQLite, Sarvam AI")
+                pname = c1.text_input("Project name", value=prefill_topic[:60], placeholder="e.g., DoneSprint")
+                stack = c2.text_input("Tools & technologies", placeholder="e.g., Python, web interface, database")
                 desc = st.text_area("What does the project do?", placeholder="Concise description of the problem it solves…", height=80)
                 feats = st.text_input("Key features (comma-separated, optional)", placeholder="Task analysis, Focus sprint, Accountability coach")
-                setup = st.text_input("Setup notes (optional)", placeholder="e.g., pip install -r requirements.txt && streamlit run app.py")
+                setup = st.text_input("Setup notes (optional)", placeholder="e.g., install steps or quick start command")
                 raw_inputs = {
                     "project_name": pname,
                     "description": desc,
@@ -1901,38 +1478,59 @@ def render_action_center() -> None:
                     value=prefill_topic[:120],
                     placeholder="e.g., Release Readiness Checklist",
                 )
+                op_labels = {
+                    "create_or_sync": "Create checklist",
+                    "update_item": "Update a step",
+                    "progress_report": "Summarize progress",
+                }
                 op = c2.selectbox(
-                    "Operation",
+                    "What would you like to do?",
                     ["create_or_sync", "update_item", "progress_report"],
                     index=0,
+                    format_func=lambda k: op_labels.get(k, k),
                 )
                 items_txt = st.text_area(
-                    "Checklist items (one per line, for create/sync)",
+                    "Checklist items (one per line)",
                     placeholder="Draft outline\nReview edge cases\nWrite final summary",
                     height=80,
                 )
-                c3, c4 = st.columns(2)
-                cid = c3.text_input("Existing Contract ID (optional)", placeholder="e.g., ctr_12ab34cd")
-                iid = c4.text_input("Item ID to update (when update_item)", placeholder="e.g., user_1")
-                c5, c6 = st.columns(2)
-                istatus = c5.selectbox("New item status", ["completed", "in_progress", "blocked", "pending"], index=0)
-                uconf = c6.checkbox("I confirm this item status update & evidence", value=False)
-                ev = st.text_input("Supporting evidence note (optional)", placeholder="e.g., Reviewed 10 questions cleanly")
+                cid = None
+                iid = None
+                istatus = "completed"
+                uconf = False
+                ev = ""
+                if op == "update_item":
+                    c4, c5 = st.columns(2)
+                    iid = c4.text_input("Step reference (e.g., step 1)", placeholder="user_1")
+                    status_labels = {
+                        "completed": "Completed",
+                        "in_progress": "Working on it",
+                        "blocked": "Blocked",
+                        "pending": "Not started",
+                    }
+                    istatus = c5.selectbox(
+                        "New status",
+                        ["completed", "in_progress", "blocked", "pending"],
+                        index=0,
+                        format_func=lambda k: status_labels.get(k, k),
+                    )
+                    uconf = st.checkbox("I confirm this progress update", value=False)
+                    ev = st.text_input("Progress note (optional)", placeholder="e.g., Reviewed 10 practice questions")
                 raw_inputs = {
                     "task_title": chk_title,
                     "items": [ln.strip() for ln in items_txt.splitlines() if ln.strip()],
-                    "contract_id": cid.strip() or None,
+                    "contract_id": (st.session_state.get("active_contract_id") or None) if op == "update_item" else None,
                     "operation": op,
-                    "item_id": iid.strip() or None,
+                    "item_id": iid.strip() if isinstance(iid, str) and iid.strip() else None,
                     "item_status": istatus if op == "update_item" else None,
                     "evidence": ev,
                     "user_confirmed": bool(uconf),
                 }
 
-            submitted = st.form_submit_button("Preview Action Before Approval", type="primary", use_container_width=True)
+            submitted = st.form_submit_button("Preview Draft Before Saving", type="primary", use_container_width=True)
 
         if submitted:
-            with st.spinner("Validating schema & generating safe preview…"):
+            with st.spinner("Preparing a draft for your review…"):
                 try:
                     preview_out = reg.preview_tool(
                         chosen_tool,
@@ -1960,7 +1558,7 @@ def render_action_center() -> None:
                     st.session_state["last_approved_action"] = None
                     st.success("Preview ready! Review it below and explicitly approve before anything is executed or saved.")
                 except (ActionEngineError, ToolRegistryError, SarvamServiceError) as exc:
-                    st.error(str(exc))
+                    st.error(sanitize_error_for_user(exc, context="action preview"))
 
         # Review & Approval Gate
         pending_raw = st.session_state.get("pending_proposal")
@@ -1971,7 +1569,7 @@ def render_action_center() -> None:
                 f"""
                 <div class="ds-card" style="border-color:rgba(245,158,11,0.45);">
                     <div style="font-size:0.72rem;font-weight:700;letter-spacing:0.08em;color:#FCD34D;text-transform:uppercase;">
-                        Awaiting Your Explicit Approval — Not Executed or Saved Yet
+                        Needs Your Approval — Draft Ready for Review
                     </div>
                     <div style="font-size:1.15rem;font-weight:700;color:#F8FAFC;margin:4px 0;">{html.escape(proposal.title)}</div>
                     <div class="ds-muted">{html.escape(proposal.explanation)}</div>
@@ -1980,26 +1578,26 @@ def render_action_center() -> None:
                 unsafe_allow_html=True,
             )
 
-            custom_fname = st.text_input("Output filename (saved inside user generated/)", value=proposal.filename, key="ac_review_fname")
-            pv_tab, ed_tab = st.tabs(["Preview", "Edit Before Executing"])
+            custom_fname = st.text_input("Document file name", value=proposal.filename, key="ac_review_fname")
+            pv_tab, ed_tab = st.tabs(["Preview", "Edit Before Saving"])
             with pv_tab:
                 st.markdown(proposal.content_markdown)
             with ed_tab:
                 edited_md = st.text_area(
-                    "Editable Markdown content",
+                    "Edit document content",
                     value=proposal.content_markdown,
                     height=320,
                     key=f"ac_edit_md_{proposal.proposal_id}",
                 )
 
             confirm_check = st.checkbox(
-                "I have reviewed this action and explicitly approve executing & saving the verified output.",
+                "I have reviewed this draft and approve creating & saving my document.",
                 key=f"ac_confirm_chk_{proposal.proposal_id}",
             )
             ab1, ab2 = st.columns([1.4, 1])
             with ab1:
                 if st.button(
-                    "Approve, Execute & Verify",
+                    friendly_tool_button(proposal.action_type),
                     type="primary",
                     disabled=not confirm_check,
                     use_container_width=True,
@@ -2040,33 +1638,40 @@ def render_action_center() -> None:
                                 )
                             except (WorkflowGateError, PermissionError):
                                 pass
-                            st.success(f"Approved, saved & verified: `generated/{exec_out.filename}` ({exec_out.verification.summary})")
+                            st.success(f"Successfully completed: **{friendly_tool_title(proposal.action_type)}** is ready to download.")
                         elif exec_out.verification:
-                            st.warning(f"Saved `generated/{exec_out.filename}`, verification partial: {exec_out.verification.summary}")
+                            st.warning(f"Partially completed: **{friendly_tool_title(proposal.action_type)}** was saved, with checks to review.")
                         st.rerun()
                     except (ActionEngineError, ToolRegistryError) as exc:
-                        st.error(str(exc))
+                        st.error(sanitize_error_for_user(exc, context="action execution"))
             with ab2:
-                if st.button("Cancel & Discard Preview", use_container_width=True, key="ac_cancel_btn"):
+                if st.button("Discard Draft", use_container_width=True, key="ac_cancel_btn"):
                     st.session_state["pending_proposal"] = None
-                    st.info("Preview discarded. Nothing was executed or written to disk.")
+                    st.info("Draft discarded. Nothing was saved.")
                     st.rerun()
 
         last_saved = st.session_state.get("last_approved_action")
         if last_saved:
             from app.workspace_ui import render_artifact_downloads
 
-            st.success(f"Approved and saved to `generated/{last_saved['filename']}`.")
+            st.success(f"**{friendly_tool_title(last_saved.get('action_type'))}** is ready.")
             if last_saved.get("saved_path"):
                 render_artifact_downloads(
                     last_saved["saved_path"],
                     filename=last_saved["filename"],
                     key_prefix="ac_dl_last",
                     show_preview=False,
+                    display_title=friendly_deliverable_title(
+                        last_saved.get("filename"),
+                        tool_name=last_saved.get("action_type"),
+                        fallback=str(last_saved.get("title") or ""),
+                    ),
+                    description=friendly_tool_description(last_saved.get("action_type")),
+                    tool_name=last_saved.get("action_type"),
                 )
             else:
                 st.download_button(
-                    label=f"⬇ Download {last_saved['filename']}",
+                    label="⬇ Download document",
                     data=last_saved["content_markdown"].encode("utf-8"),
                     file_name=last_saved["filename"],
                     mime="text/markdown",
@@ -2077,13 +1682,18 @@ def render_action_center() -> None:
     with tab_saved:
         saved_rows = engine.list_saved_actions(limit=30)
         if not saved_rows:
-            st.info("No approved deliverables yet. Preview and approve a tool in the second tab.")
+            st.info("No saved documents yet. Preview and approve an item in the second tab.")
         else:
             for row in saved_rows:
-                tool_disp = reg.get(row["action_type"]) if reg.has_tool(row["action_type"]) else None
-                label_type = tool_disp.display_name if tool_disp else row["action_type"]
-                with st.expander(f"{row['filename']} · {row['title']} ({_format_timestamp(row['approved_at'])})"):
-                    st.caption(f"Tool: {label_type} · Local path: `generated/{row['filename']}`")
+                card_title = friendly_deliverable_title(
+                    row["filename"],
+                    tool_name=row["action_type"],
+                    fallback=str(row.get("title") or ""),
+                )
+                type_label = friendly_tool_title(row["action_type"])
+                file_fmt = friendly_file_type(row["filename"])
+                with st.expander(f"{card_title} · {type_label} ({_format_timestamp(row['approved_at'])})"):
+                    st.caption(f"{file_fmt} · Ready to download")
                     st.markdown(row["content_markdown"])
                     d1, d2 = st.columns([2, 1])
                     with d1:
@@ -2095,14 +1705,14 @@ def render_action_center() -> None:
                         dl_bytes = dl_loaded[0] if dl_loaded else row["content_markdown"].encode("utf-8")
                         dl_name = dl_loaded[1] if dl_loaded else row["filename"]
                         st.download_button(
-                            label=f"Download {dl_name}",
+                            label="⬇ Download document",
                             data=dl_bytes,
                             file_name=dl_name,
                             mime="text/markdown",
                             key=f"ac_dl_{row['id']}",
                         )
                     with d2:
-                        if st.button("Delete File", key=f"ac_del_{row['id']}", use_container_width=True):
+                        if st.button("Remove File", key=f"ac_del_{row['id']}", use_container_width=True):
                             engine.delete_saved_action(row["id"])
                             st.success("Deleted saved deliverable.")
                             st.rerun()
@@ -2194,7 +1804,7 @@ def _send_coach_message(user_msg: str) -> None:
         history_svc.add_coach_message(active["sprint_id"], "assistant", reply, time_remaining_sec=rem)
         active["coach_error"] = None
     except (ValueError, SarvamServiceError) as exc:
-        active["coach_error"] = str(exc)
+        active["coach_error"] = sanitize_error_for_user(exc, context="coach")
 
     st.session_state["active_sprint"] = active
 
@@ -2225,7 +1835,7 @@ def _render_sprint_planner() -> None:
         unsafe_allow_html=True,
     )
 
-    mode_ai, mode_manual = st.tabs(["AI Sprint Plan (Sarvam)", "Quick Manual Sprint (0 AI Credits)"])
+    mode_ai, mode_manual = st.tabs(["AI Sprint Plan", "Quick Manual Sprint"])
 
     with mode_ai:
         c1, c2 = st.columns([2.2, 1])
@@ -2277,7 +1887,7 @@ def _render_sprint_planner() -> None:
                     }
                     st.success("Sprint plan ready! Review it below and launch your session.")
                 except (ValueError, SarvamServiceError) as exc:
-                    st.error(str(exc))
+                    st.error(sanitize_error_for_user(exc, context="sprint plan"))
 
     with mode_manual:
         mc1, mc2 = st.columns([2.2, 1])
@@ -2651,10 +2261,9 @@ def render_focus_sprint() -> None:
 
 def render_sprint_history() -> None:
     history = HistoryService()
-    backend_name = "Supabase Postgres (RLS-isolated)" if history.db.is_supabase_mode else "SQLite"
     _page_header(
         "Stage 7 · Sprint History & Task Review",
-        f"Persistent {backend_name} record of completed tasks, incomplete tasks to resume, sprints, and coach logs.",
+        "Review your completed tasks, resume unfinished work, and browse past focus sessions.",
     )
     if not enforce_page_access("history"):
         return
@@ -2662,14 +2271,13 @@ def render_sprint_history() -> None:
     wf_hist = WorkflowManager(db=history.db)
     wf_tasks = wf_hist.list_tasks(include_completed=True)
     if wf_tasks:
-        with st.expander("📋 Workflow Tasks (Execution Results & Resume Incomplete)", expanded=True):
+        with st.expander("📋 Recent Tasks (Review & Resume)", expanded=True):
             for t in wf_tasks[:10]:
-                status_lbl = "✓ COMPLETED" if t.workflow_completed else f"IN PROGRESS ({t.current_stage.replace('_', ' ')})"
+                status_lbl = "Completed" if t.workflow_completed else "In progress"
                 ev_n = len(t.verification_evidence or [])
+                checks_note = f" · {ev_n} check(s) recorded" if ev_n else ""
                 c1, c2 = st.columns([3.2, 1.0])
-                c1.markdown(
-                    f"**{html.escape(t.task_text[:72])}** · `{status_lbl}` · Verified checks: {ev_n}"
-                )
+                c1.markdown(f"**{html.escape(t.task_text[:72])}** · {status_lbl}{checks_note}")
                 btn_lbl = "Review Task →" if t.workflow_completed else "Resume Task →"
                 if c2.button(btn_lbl, key=f"hist_wf_res_{t.task_id}", use_container_width=True):
                     resumed = wf_hist.resume_task(t.task_id)
@@ -2681,11 +2289,11 @@ def render_sprint_history() -> None:
 
     c1, c2, c3, c4 = st.columns(4)
     with c1:
-        _kpi_card("Total Sprints", str(stats["total_sprints"]), f"{stats['in_progress_sprints']} active/unfinalized", "#F8FAFC")
+        _kpi_card("Total Sprints", str(stats["total_sprints"]), f"{stats['in_progress_sprints']} active / unfinished", "#F8FAFC")
     with c2:
         _kpi_card("Completed", str(stats["completed_sprints"]), f"{stats['completion_rate']:.0f}% completion rate", "#6EE7B7")
     with c3:
-        _kpi_card("Partial / Interrupted", f"{stats['partial_sprints']} / {stats['interrupted_sprints']}", "Honest recorded outcomes", "#FCD34D")
+        _kpi_card("Partial / Paused Early", f"{stats['partial_sprints']} / {stats['interrupted_sprints']}", "Honest recorded outcomes", "#FCD34D")
     with c4:
         _kpi_card("Focus Time", f"{stats['total_focus_min']:.1f} min", f"{stats['completed_steps']}/{stats['total_steps']} steps done", "#A5B4FC")
 
@@ -2769,7 +2377,7 @@ def render_sprint_history() -> None:
         dur_min = round(int(sp.get("actual_duration_sec") or 0) / 60.0, 1)
         planned_min = round(int(sp.get("planned_duration_sec") or 900) / 60.0, 0)
         header = (
-            f"{sp['task_name'][:65]}  ·  {sp['status'].upper()}  ·  "
+            f"{sp['task_name'][:65]}  ·  {friendly_status_label(sp['status'])}  ·  "
             f"{sp['completed_steps']}/{sp['total_steps']} steps  ·  {dur_min}m  ·  {_format_timestamp(sp['start_time'])}"
         )
         with st.expander(header):
@@ -2779,7 +2387,7 @@ def render_sprint_history() -> None:
             d1, d2 = st.columns([1.4, 1])
             with d1:
                 st.write(f"**Objective:** {detail['sprint_objective']}")
-                st.write(f"**Blocker:** {detail['detected_blocker']} · **Source:** {detail['source'].upper()}")
+                st.write(f"**Likely blocker:** {detail['detected_blocker']}")
                 st.write(f"**Duration:** {dur_min} min actual / {planned_min:.0f} min planned")
                 st.write(f"**Outcome:** {detail.get('outcome') or 'Not yet finalized'}")
                 if detail.get("reflection"):
@@ -2791,15 +2399,15 @@ def render_sprint_history() -> None:
                     st.write(f"{mark} {st_row['step_text']}")
 
             if detail.get("messages"):
-                st.markdown("**Coach Transcript:**")
+                st.markdown("**Coach Conversation:**")
                 for msg in detail["messages"]:
                     prefix = "You" if msg["role"] == "user" else "Coach"
                     st.caption(f"**{prefix}:** {msg['content']}")
 
-            if st.button("Delete Record", key=f"hist_del_{sp['id']}"):
+            if st.button("Remove Session", key=f"hist_del_{sp['id']}"):
                 history.delete_sprint(sp["id"])
                 st.session_state["cached_ai_insights"] = None
-                st.success("Sprint record deleted.")
+                st.success("Focus session removed.")
                 st.rerun()
 
     st.markdown("<div style='height: 16px;'></div>", unsafe_allow_html=True)
@@ -2810,28 +2418,28 @@ def render_sprint_history() -> None:
         f"""
         <div class="ds-card" style="border-color:rgba(139,92,246,0.38);">
             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px;">
-                <div class="ds-card-title" style="color:#C4B5FD;margin:0;">🧠 Semantic Long-Term Memory (EmbeddingGemma 2 · 768-dim)</div>
-                <span class="ds-badge">{mem_stats['total_memories']} indexed ({bt.get('task_analysis', 0)} analyses · {bt.get('sprint', 0)} sprints · {bt.get('agent_plan', 0)} plans)</span>
+                <div class="ds-card-title" style="color:#C4B5FD;margin:0;">🧠 Smart Past-Task Search</div>
+                <span class="ds-badge">{mem_stats['total_memories']} saved ({bt.get('task_analysis', 0)} tasks · {bt.get('sprint', 0)} sprints · {bt.get('agent_plan', 0)} plans)</span>
             </div>
             <div class="ds-muted" style="font-size:0.81rem;">
-                Index past tasks, sprint reflections, and agent outcomes once so DoneSprint remembers similar blockers by meaning — not just keyword matches.
+                Search past tasks, sprint reflections, and action plans by meaning so you can pick up where you left off.
             </div>
         </div>
         """,
         unsafe_allow_html=True,
     )
     mc1, mc2 = st.columns([1.2, 2.2])
-    if mc1.button("Index / Sync Memory", type="primary", use_container_width=True, key="sem_reindex_btn"):
-        with st.spinner("Batch-embedding new/updated records with EmbeddingGemma 2…"):
+    if mc1.button("Refresh Search Index", type="primary", use_container_width=True, key="sem_reindex_btn"):
+        with st.spinner("Updating your past-task search index…"):
             try:
                 summary = emb_svc.reindex_all_history()
                 st.success(
-                    f"Indexed {summary['indexed']} new/updated record(s), skipped {summary['skipped']} unchanged"
-                    + (f", failed {summary['failed']}." if summary["failed"] else ".")
+                    f"Updated {summary['indexed']} item(s)"
+                    + (f" ({summary['skipped']} already up to date)." if summary["skipped"] else ".")
                 )
                 st.rerun()
             except (EmbeddingValidationError, SarvamServiceError) as exc:
-                st.error(str(exc))
+                st.error(sanitize_error_for_user(exc, context="memory search"))
 
     sem_query = mc2.text_input(
         "Search past experiences by meaning",
@@ -2839,22 +2447,28 @@ def render_sprint_history() -> None:
         label_visibility="collapsed",
         key="sem_search_query",
     )
-    if st.button("🔍 Search Semantic Memory", key="sem_search_btn") and sem_query.strip():
-        with st.spinner("Searching 768-dim vectors via cosine similarity…"):
+    if st.button("🔍 Search Past Work", key="sem_search_btn") and sem_query.strip():
+        with st.spinner("Looking through your past work…"):
             try:
                 matches = emb_svc.search_similar(sem_query.strip(), top_k=5, min_score=0.25)
                 if not matches:
-                    st.info("No indexed memories matched yet. Click **Index / Sync Memory** first.")
+                    st.info("No matching items found yet. Try refreshing your search index first.")
                 else:
+                    src_names = {
+                        "task_analysis": "Task Analysis",
+                        "sprint": "Focus Sprint",
+                        "agent_plan": "Action Plan",
+                    }
                     for m in matches:
                         pct = int(round(m.similarity * 100))
-                        blk = m.metadata.get("detected_blocker") or m.metadata.get("status") or ""
+                        blk = m.metadata.get("detected_blocker") or friendly_status_label(m.metadata.get("status") or "")
+                        src_lbl = src_names.get(m.source_type, "Saved item")
                         st.markdown(
                             f"""
                             <div class="ds-card" style="padding:10px 14px;margin-bottom:6px;border-color:rgba(139,92,246,0.28);">
                                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
                                     <div style="font-weight:600;color:#F1F5F9;">{html.escape(m.title)}</div>
-                                    <span class="ds-badge" style="color:#C4B5FD;border-color:#8B5CF655;">{pct}% match · {html.escape(m.source_type)} #{html.escape(m.source_id)}</span>
+                                    <span class="ds-badge" style="color:#C4B5FD;border-color:#8B5CF655;">{pct}% match · {html.escape(src_lbl)}</span>
                                 </div>
                                 <div class="ds-muted" style="font-size:0.79rem;margin-top:4px;">{html.escape(blk)} — {html.escape(m.content_snippet[:170])}</div>
                             </div>
@@ -2862,7 +2476,7 @@ def render_sprint_history() -> None:
                             unsafe_allow_html=True,
                         )
             except (EmbeddingValidationError, SarvamServiceError) as exc:
-                st.error(str(exc))
+                st.error(sanitize_error_for_user(exc, context="memory search"))
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -2872,10 +2486,9 @@ def render_sprint_history() -> None:
 
 def render_productivity_insights() -> None:
     insights_svc = InsightsService()
-    backend_name = "Supabase Postgres (RLS-isolated)" if insights_svc.db.is_supabase_mode else "SQLite"
     _page_header(
         "Personalized Productivity Insights",
-        f"Patterns computed strictly from your real {backend_name} history — zero fabricated numbers or unsupported diagnoses.",
+        "Patterns computed strictly from your real sprint and task history — no guessed numbers.",
     )
     data = insights_svc.compute_local_metrics()
     stats = data["stats"]
@@ -3119,13 +2732,13 @@ def render_productivity_insights() -> None:
     # Optional AI Synthesis (conserves credits — fires only on explicit click)
     st.markdown("<div style='height: 8px;'></div>", unsafe_allow_html=True)
     _render_missing_key_banner()
-    if st.button("Generate AI Coaching Summary from Real Data", type="primary", key="ins_gen_ai_btn"):
-        with st.spinner("Synthesizing data-grounded insights with Sarvam AI…"):
+    if st.button("Generate Coaching Summary from My Data", type="primary", key="ins_gen_ai_btn"):
+        with st.spinner("Creating your personalized productivity summary…"):
             try:
                 report = insights_svc.generate_ai_insights(metrics=data)
                 st.session_state["cached_ai_insights"] = report.model_dump()
             except (ValueError, SarvamServiceError) as exc:
-                st.error(str(exc))
+                st.error(sanitize_error_for_user(exc, context="insights"))
 
     cached = st.session_state.get("cached_ai_insights")
     if cached:
@@ -3134,7 +2747,7 @@ def render_productivity_insights() -> None:
         st.markdown(
             f"""
             <div class="ds-card" style="border-color:rgba(99,102,241,0.45);margin-top:12px;">
-                <div class="ds-card-title" style="color:#A5B4FC;">AI Coaching Insights (Grounded in Your Records)</div>
+                <div class="ds-card-title" style="color:#A5B4FC;">Personalized Coaching Summary</div>
                 <div class="ds-card-body" style="margin-bottom:10px;">{html.escape(cached.get('executive_summary', ''))}</div>
                 <div style="font-weight:600;color:#CBD5E1;font-size:0.86rem;margin-bottom:4px;">Observed Patterns</div>
                 <ul style="padding-left:18px;margin-top:0;">{pat_li}</ul>
@@ -3154,8 +2767,8 @@ def render_productivity_insights() -> None:
             tr_cache: dict[str, dict[str, Any]] = st.session_state.setdefault("translation_cache", {})
             tr_sig = _translation_sig(tr_prefs, "insights_report", str(cached.get("executive_summary", ""))[:100])
             lang_short = ALL_TRANSLATION_LANGUAGES.get(target_lang, target_lang).split(" ")[0]
-            if st.button(f"🌐 Translate Insights → {lang_short}", key=f"tr_ins_{tr_sig}"):
-                with st.spinner(f"Translating insights to {lang_short}…"):
+            if st.button(f"🌐 Translate Summary → {lang_short}", key=f"tr_ins_{tr_sig}"):
+                with st.spinner(f"Translating summary to {lang_short}…"):
                     try:
                         t_rep, t_meta = TranslationService().translate_insights_report(cached, target_language=target_lang)
                         tr_cache[tr_sig] = {
@@ -3167,18 +2780,18 @@ def render_productivity_insights() -> None:
                         }
                         st.session_state["translation_cache"] = tr_cache
                     except (TranslationValidationError, SarvamServiceError) as exc:
-                        st.error(f"{exc} Original insights preserved above.")
+                        st.error(f"{sanitize_error_for_user(exc, context='translation')} Original summary preserved above.")
             ti_entry = tr_cache.get(tr_sig)
             if ti_entry:
                 td = ti_entry["data"]
                 tp_li = "".join(f"<li style='margin-bottom:4px;color:#E2E8F0;'>{html.escape(p)}</li>" for p in td.get("patterns_detected", []))
                 ta_li = "".join(f"<li style='margin-bottom:4px;color:#E2E8F0;'>{html.escape(a)}</li>" for a in td.get("actionable_adjustments", []))
+                lang_disp = ALL_TRANSLATION_LANGUAGES.get(str(ti_entry.get("target_language") or ""), str(ti_entry.get("target_language") or ""))
                 st.markdown(
                     f"""
                     <div class="ds-card" style="border-color:rgba(56,189,248,0.40);background:rgba(15,23,42,0.78);margin-top:8px;">
                         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
-                            <span class="ds-badge" style="color:#7DD3FC;border-color:#38BDF855;">Translated Insights · {html.escape(ti_entry['target_language'])}</span>
-                            <span class="ds-badge">{html.escape(ti_entry['model'])} · {html.escape(ti_entry['mode'])} · {ti_entry['latency_ms']} ms</span>
+                            <span class="ds-badge" style="color:#7DD3FC;border-color:#38BDF855;">Translated Summary · {html.escape(lang_disp)}</span>
                         </div>
                         <div class="ds-card-body" style="margin-bottom:8px;">{html.escape(td.get('executive_summary', ''))}</div>
                         <ul style="padding-left:18px;margin:0 0 6px 0;">{tp_li}</ul>
@@ -3197,36 +2810,33 @@ def render_productivity_insights() -> None:
 
 def render_settings() -> None:
     _page_header(
-        "Settings & Usage",
-        "Manage Sarvam AI model configuration, sprint defaults, and monitor local API usage.",
+        "Settings & Preferences",
+        "Customize your assistant's speaking voice, language preferences, and default sprint length.",
     )
     db = get_db()
     ai_client = get_sarvam_client()
     configured = ai_client.is_configured()
 
-    col1, col2 = st.columns([1.2, 1.0], gap="large")
+    col1, col2 = st.columns([1.25, 1.0], gap="large")
     with col1:
         status_badge = (
-            '<span class="ds-badge" style="color:#10B981;background:rgba(16,185,129,0.14);border-color:#10B98166;">SARVAM_API_KEY Loaded</span>'
+            '<span class="ds-badge" style="color:#10B981;background:rgba(16,185,129,0.14);border-color:#10B98166;">Assistant Connected</span>'
             if configured
-            else '<span class="ds-badge" style="color:#F59E0B;background:rgba(245,158,11,0.14);border-color:#F59E0B66;">SARVAM_API_KEY Missing</span>'
+            else '<span class="ds-badge" style="color:#F59E0B;background:rgba(245,158,11,0.14);border-color:#F59E0B66;">Setup Needed</span>'
         )
         st.markdown(
             f"""
             <div class="ds-card">
-                <div class="ds-card-title">Sarvam AI Connection</div>
+                <div class="ds-card-title">Assistant Connection</div>
                 <div style="margin-bottom:8px;">{status_badge}</div>
                 <div class="ds-muted">
-                    API credentials are read strictly from <code>.env</code> / environment variables and are never displayed, stored in SQLite, or exposed to the browser.
+                    Your workspace credentials stay private on the server and are never shown in your browser.
                 </div>
             </div>
             """,
             unsafe_allow_html=True,
         )
 
-        current_model = ai_client.get_model()
-        m_idx = SUPPORTED_MODELS.index(current_model) if current_model in SUPPORTED_MODELS else 0
-        selected_model = st.selectbox("Active Sarvam model", SUPPORTED_MODELS, index=m_idx, key="set_model")
         default_dur = st.slider(
             "Default Focus Sprint duration (minutes)",
             min_value=5,
@@ -3236,13 +2846,12 @@ def render_settings() -> None:
             key="set_dur",
         )
 
-        # Milestone 11: Voice Assistant (Bulbul v4 Flash) settings
         st.markdown(
             """
             <div class="ds-card" style="padding:14px 16px;margin-top:8px;">
-                <div class="ds-card-title" style="margin-bottom:2px;">Voice Assistant (Bulbul v4 Flash · TTS)</div>
+                <div class="ds-card-title" style="margin-bottom:2px;">Voice Playback</div>
                 <div class="ds-muted" style="font-size:0.80rem;">
-                    Choose the speaking language, persona voice, format, and pace used by every "🔊 Listen" button.
+                    Choose the speaking language, voice, and speed used whenever you listen to plans or coaching.
                 </div>
             </div>
             """,
@@ -3288,13 +2897,12 @@ def render_settings() -> None:
             key="set_tts_pace",
         )
 
-        # Milestone 12: Multilingual Intelligence settings
         st.markdown(
             """
             <div class="ds-card" style="padding:14px 16px;margin-top:8px;">
-                <div class="ds-card-title" style="margin-bottom:2px;">Multilingual Intelligence (Mayura &amp; Sarvam Translate)</div>
+                <div class="ds-card-title" style="margin-bottom:2px;">Language &amp; Translation</div>
                 <div class="ds-muted" style="font-size:0.80rem;">
-                    Preferred language for display translations (22 Indian languages + English). Tool names &amp; JSON arguments are never translated.
+                    Pick your preferred reading language across English and 22 Indian languages.
                 </div>
             </div>
             """,
@@ -3303,60 +2911,43 @@ def render_settings() -> None:
         tr_prefs = get_preferred_translation_settings(db)
         tr_lang_keys = list(ALL_TRANSLATION_LANGUAGES.keys())
         trl_idx = tr_lang_keys.index(tr_prefs["preferred_language"]) if tr_prefs["preferred_language"] in tr_lang_keys else 0
-        mc1, mc2 = st.columns([1.3, 1.0])
-        selected_pref_lang = mc1.selectbox(
+        selected_pref_lang = st.selectbox(
             "Preferred language",
             options=tr_lang_keys,
             index=trl_idx,
             format_func=lambda k: ALL_TRANSLATION_LANGUAGES[k],
             key="set_pref_lang",
         )
-        tm_idx = SUPPORTED_TRANSLATION_MODELS.index(tr_prefs["translation_model"]) if tr_prefs["translation_model"] in SUPPORTED_TRANSLATION_MODELS else 0
-        selected_tr_model = mc2.selectbox(
-            "Translation engine",
-            options=SUPPORTED_TRANSLATION_MODELS,
-            index=tm_idx,
-            key="set_tr_model",
-        )
         mode_keys = [k for k, _ in TRANSLATION_MODES]
         mode_labels = {k: lbl for k, lbl in TRANSLATION_MODES}
         tmode_idx = mode_keys.index(tr_prefs["translation_mode"]) if tr_prefs["translation_mode"] in mode_keys else 0
         selected_tr_mode = st.selectbox(
-            "Translation style (used by mayura:v1; sarvam-translate:v1 is always formal)",
+            "Translation tone",
             options=mode_keys,
             index=tmode_idx,
             format_func=lambda k: mode_labels[k],
             key="set_tr_mode",
         )
 
+        current_model = ai_client.get_model()
+        selected_model = current_model
+        selected_tr_model = tr_prefs["translation_model"]
+
         sb1, sb2, sb3 = st.columns(3)
         with sb1:
-            if st.button("Save Preferences", type="primary", use_container_width=True, key="set_save_btn"):
-                db.set_setting("sarvam_model", selected_model)
-                db.set_setting("default_sprint_minutes", str(default_dur))
-                db.set_setting("tts_language", selected_tts_lang)
-                db.set_setting("tts_speaker", selected_tts_speaker)
-                db.set_setting("tts_codec", selected_tts_codec)
-                db.set_setting("tts_pace", f"{selected_tts_pace:.2f}")
-                db.set_setting("preferred_language", selected_pref_lang)
-                db.set_setting("translation_model", selected_tr_model)
-                db.set_setting("translation_mode", selected_tr_mode)
-                st.session_state["default_sprint_minutes"] = int(default_dur)
-                st.success(
-                    f"Saved preferences: model '{selected_model}', sprint {default_dur}m, voice '{selected_tts_speaker}', language '{selected_pref_lang}' ({selected_tr_model})."
-                )
+            save_clicked = st.button("Save Preferences", type="primary", use_container_width=True, key="set_save_btn")
         with sb2:
-            if st.button("Test Connection", use_container_width=True, key="set_ping_btn"):
-                with st.spinner("Testing Sarvam API…"):
+            if st.button("Check Connection", use_container_width=True, key="set_ping_btn"):
+                with st.spinner("Checking connection…"):
                     ok, msg = ai_client.test_connection()
                 if ok:
-                    st.success(msg)
+                    st.success("Your AI assistant is connected and ready.")
                 else:
-                    st.error(msg)
+                    st.error(sanitize_error_for_user(msg, context="connection"))
         with sb3:
             if st.button("🔊 Preview Voice", use_container_width=True, key="set_tts_preview_btn"):
                 greeting = SAMPLE_GREETINGS.get(selected_tts_lang, SAMPLE_GREETINGS["en-IN"])
-                with st.spinner("Generating voice preview…"):
+                with st.spinner("Preparing voice preview…"):
                     try:
                         prev = VoiceService().synthesize(
                             greeting,
@@ -3377,13 +2968,12 @@ def render_settings() -> None:
                             "latency_ms": prev.latency_ms,
                         }
                     except (VoiceValidationError, SarvamServiceError) as exc:
-                        st.error(str(exc))
+                        st.error(sanitize_error_for_user(exc, context="voice"))
 
         preview_clip = st.session_state.get("tts_preview_clip")
         if preview_clip:
-            p_dur = f" · {preview_clip['duration_sec']:.1f}s" if preview_clip.get("duration_sec") else ""
-            p_cache = "cached" if preview_clip.get("cached") else f"{preview_clip.get('latency_ms', 0)} ms"
-            st.caption(f"Preview: `{preview_clip['speaker']}` · `{preview_clip['language_code']}`{p_dur} · {p_cache}")
+            p_dur = f" ({preview_clip['duration_sec']:.1f}s)" if preview_clip.get("duration_sec") else ""
+            st.caption(f"Voice sample ready{p_dur}")
             pa1, pa2 = st.columns([2.6, 1.0])
             pa1.audio(preview_clip["audio_bytes"], format=preview_clip["mime_type"])
             pa2.download_button(
@@ -3396,115 +2986,88 @@ def render_settings() -> None:
             )
 
     with col2:
-        usage = db.get_api_usage_summary()
         st.markdown(
-            f"""
+            """
             <div class="ds-card">
-                <div class="ds-card-title">API Credit Usage Log (Local)</div>
-                <div class="ds-muted" style="margin-bottom:10px;">Tracks calls made by this app to help protect your ~1,000 hackathon credit budget.</div>
-                <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
-                    <div>
-                        <div class="ds-kpi-label">Total Calls</div>
-                        <div style="font-family:'JetBrains Mono',monospace;font-size:1.35rem;font-weight:700;color:#F8FAFC;">{usage['total_calls']}</div>
-                    </div>
-                    <div>
-                        <div class="ds-kpi-label">Total Tokens</div>
-                        <div style="font-family:'JetBrains Mono',monospace;font-size:1.35rem;font-weight:700;color:#A5B4FC;">{usage['total_tokens']:,}</div>
-                        <div class="ds-muted" style="font-size:0.70rem;">est. ₹{usage.get('estimated_cost_inr', 0.0):.4f} (105B chat only)</div>
-                    </div>
-                    <div>
-                        <div class="ds-kpi-label">Succeeded / Failed</div>
-                        <div style="font-family:'JetBrains Mono',monospace;font-size:1.05rem;font-weight:600;color:#6EE7B7;">{usage['successful_calls']} / <span style='color:#FB7185;'>{usage['failed_calls']}</span></div>
-                    </div>
-                    <div>
-                        <div class="ds-kpi-label">Avg Latency</div>
-                        <div style="font-family:'JetBrains Mono',monospace;font-size:1.05rem;font-weight:600;color:#FCD34D;">{usage['avg_latency_ms']:.0f} ms</div>
-                    </div>
+                <div class="ds-card-title">Your Private Workspace</div>
+                <div class="ds-muted">
+                    Your tasks, prepared documents, focus sprints, and voice clips are stored privately for your account.
                 </div>
             </div>
             """,
             unsafe_allow_html=True,
         )
 
-        if usage["by_feature"]:
-            rows_html = "".join(
-                f"""
-                <tr style="border-top:1px solid rgba(148,163,184,0.12);">
-                    <td style="padding:7px 6px;color:#E2E8F0;font-family:'JetBrains Mono',monospace;font-size:0.75rem;word-break:break-word;">{html.escape(str(item['feature']))}</td>
-                    <td style="padding:7px 6px;color:#94A3B8;text-align:right;font-family:'JetBrains Mono',monospace;font-size:0.76rem;white-space:nowrap;">{int(item['calls'])}</td>
-                    <td style="padding:7px 6px;color:#A5B4FC;text-align:right;font-family:'JetBrains Mono',monospace;font-size:0.76rem;white-space:nowrap;">{int(item['tokens']):,}</td>
-                </tr>
-                """
-                for item in usage["by_feature"]
+        show_diag = st.toggle(
+            "Developer Diagnostics",
+            value=bool(st.session_state.get("show_dev_diagnostics", False)),
+            key="show_dev_diagnostics",
+            help="Show technical model names, storage paths, and usage logs for debugging.",
+        )
+
+        if show_diag:
+            m_idx = SUPPORTED_MODELS.index(current_model) if current_model in SUPPORTED_MODELS else 0
+            selected_model = st.selectbox("Active Sarvam model", SUPPORTED_MODELS, index=m_idx, key="set_model")
+            tm_idx = SUPPORTED_TRANSLATION_MODELS.index(tr_prefs["translation_model"]) if tr_prefs["translation_model"] in SUPPORTED_TRANSLATION_MODELS else 0
+            selected_tr_model = st.selectbox(
+                "Translation engine",
+                options=SUPPORTED_TRANSLATION_MODELS,
+                index=tm_idx,
+                key="set_tr_model",
             )
+
+            usage = db.get_api_usage_summary()
             st.markdown(
                 f"""
-                <div class="ds-card" style="padding:14px 16px;margin-top:10px;overflow-x:auto;">
-                    <div class="ds-card-title" style="margin-bottom:6px;">Usage Breakdown by Feature</div>
-                    <table style="width:100%;border-collapse:collapse;table-layout:fixed;">
-                        <thead>
-                            <tr>
-                                <th style="width:62%;text-align:left;padding:4px 6px;color:#64748B;font-size:0.70rem;text-transform:uppercase;letter-spacing:0.06em;">Feature</th>
-                                <th style="width:16%;text-align:right;padding:4px 6px;color:#64748B;font-size:0.70rem;text-transform:uppercase;letter-spacing:0.06em;">Calls</th>
-                                <th style="width:22%;text-align:right;padding:4px 6px;color:#64748B;font-size:0.70rem;text-transform:uppercase;letter-spacing:0.06em;">Tokens</th>
-                            </tr>
-                        </thead>
-                        <tbody>{rows_html}</tbody>
-                    </table>
+                <div class="ds-card" style="margin-top:8px;">
+                    <div class="ds-card-title">API Telemetry (Developer)</div>
+                    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+                        <div>
+                            <div class="ds-kpi-label">Total Calls</div>
+                            <div style="font-family:'JetBrains Mono',monospace;font-size:1.25rem;font-weight:700;color:#F8FAFC;">{usage['total_calls']}</div>
+                        </div>
+                        <div>
+                            <div class="ds-kpi-label">Total Tokens</div>
+                            <div style="font-family:'JetBrains Mono',monospace;font-size:1.25rem;font-weight:700;color:#A5B4FC;">{usage['total_tokens']:,}</div>
+                        </div>
+                        <div>
+                            <div class="ds-kpi-label">Succeeded / Failed</div>
+                            <div style="font-family:'JetBrains Mono',monospace;font-size:1.0rem;font-weight:600;color:#6EE7B7;">{usage['successful_calls']} / <span style='color:#FB7185;'>{usage['failed_calls']}</span></div>
+                        </div>
+                        <div>
+                            <div class="ds-kpi-label">Avg Latency</div>
+                            <div style="font-family:'JetBrains Mono',monospace;font-size:1.0rem;font-weight:600;color:#FCD34D;">{usage['avg_latency_ms']:.0f} ms</div>
+                        </div>
+                    </div>
                 </div>
                 """,
                 unsafe_allow_html=True,
             )
 
-        storage_title = "Cloud Persistence & Storage" if db.is_supabase_mode else "Local Storage"
-        storage_detail = (
-            "Database: <code>Supabase Postgres + RLS (auth.uid() scoped)</code>"
-            if db.is_supabase_mode
-            else f"SQLite DB path: <code>{html.escape(str(db.db_path))}</code>"
-        )
-        deliverables_loc = (
-            "<code>donesprint-artifacts/&lt;user_id&gt;/generated/</code>"
-            if db.is_supabase_mode
-            else "<code>generated/</code>"
-        )
-        st.markdown(
-            f"""
-            <div class="ds-card" style="margin-top:10px;">
-                <div class="ds-card-title">{storage_title}</div>
-                <div class="ds-muted">{storage_detail}</div>
-                <div class="ds-muted" style="margin-top:4px;">Approved deliverables location: {deliverables_loc}</div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-        recent_decisions = DecisionService(db=db).list_recent_decisions(limit=5)
-        if recent_decisions:
-            d_rows = "".join(
-                f"""
-                <tr style="border-top:1px solid rgba(148,163,184,0.12);">
-                    <td style="padding:6px;color:#E2E8F0;font-family:'JetBrains Mono',monospace;font-size:0.72rem;word-break:break-word;">{html.escape(str(d['decision_type']))}</td>
-                    <td style="padding:6px;color:#FCD34D;text-align:right;font-family:'JetBrains Mono',monospace;font-size:0.72rem;white-space:nowrap;">{int(round(float(d['top_probability'] or 0.0)*100))}%</td>
-                    <td style="padding:6px;color:#94A3B8;text-align:right;font-family:'JetBrains Mono',monospace;font-size:0.72rem;white-space:nowrap;">{int(d.get('latency_ms') or 0)} ms</td>
-                </tr>
-                """
-                for d in recent_decisions
+            storage_detail = (
+                "Database: <code>Supabase Postgres + RLS</code>"
+                if db.is_supabase_mode
+                else f"SQLite DB path: <code>{html.escape(str(db.db_path))}</code>"
             )
             st.markdown(
                 f"""
-                <div class="ds-card" style="padding:14px 16px;margin-top:10px;overflow-x:auto;">
-                    <div class="ds-card-title" style="margin-bottom:6px;">Recent Prism Decisions (Audit Log)</div>
-                    <table style="width:100%;border-collapse:collapse;table-layout:fixed;">
-                        <thead>
-                            <tr>
-                                <th style="width:58%;text-align:left;padding:4px 6px;color:#64748B;font-size:0.68rem;text-transform:uppercase;">Decision</th>
-                                <th style="width:20%;text-align:right;padding:4px 6px;color:#64748B;font-size:0.68rem;text-transform:uppercase;">Top Prob</th>
-                                <th style="width:22%;text-align:right;padding:4px 6px;color:#64748B;font-size:0.68rem;text-transform:uppercase;">Latency</th>
-                            </tr>
-                        </thead>
-                        <tbody>{d_rows}</tbody>
-                    </table>
+                <div class="ds-card" style="margin-top:8px;">
+                    <div class="ds-card-title">Storage Diagnostics</div>
+                    <div class="ds-muted">{storage_detail}</div>
                 </div>
                 """,
                 unsafe_allow_html=True,
             )
+
+    if save_clicked:
+        db.set_setting("sarvam_model", selected_model)
+        db.set_setting("default_sprint_minutes", str(default_dur))
+        db.set_setting("tts_language", selected_tts_lang)
+        db.set_setting("tts_speaker", selected_tts_speaker)
+        db.set_setting("tts_codec", selected_tts_codec)
+        db.set_setting("tts_pace", f"{selected_tts_pace:.2f}")
+        db.set_setting("preferred_language", selected_pref_lang)
+        db.set_setting("translation_model", selected_tr_model)
+        db.set_setting("translation_mode", selected_tr_mode)
+        st.session_state["default_sprint_minutes"] = int(default_dur)
+        st.success("Your preferences have been saved.")

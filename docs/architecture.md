@@ -58,3 +58,15 @@ tests/                         -> Automated pytest suite (0 Sarvam credits; mock
 8. `execute_checklist` — Persistent, dependency-aware task checklist tracked in DB with completion/blocker evidence.
 9. `audit_project_workspace` — Authorized local project audit (disabled in Cloud multi-tenant mode unless `DONESPRINT_ALLOW_LOCAL_DEV=true`).
 10. `organize_workspace_files` — Preview-first non-destructive file categorization (disabled in Cloud multi-tenant mode unless `DONESPRINT_ALLOW_LOCAL_DEV=true`).
+
+## Execution flow (Milestone 25)
+
+```mermaid
+flowchart LR
+  I[Text / Saaras v4 voice / Document AI] --> A[Analysis and blocker: sarvam-105b]
+  M[EmbeddingGemma 2 memory] --> A
+  A --> P[Plan] --> H{User approval}
+  H -->|approved| T[Tool registry] --> V[Structural checks] --> R[Files and history]
+  H -->|declined| S[Skipped]
+  R --> F[Focus sprint]
+```

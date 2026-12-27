@@ -6,6 +6,8 @@ and routes cleanly to the 7 modular DoneSprint workspace views.
 
 from __future__ import annotations
 
+import sys
+
 import streamlit as st
 
 st.set_page_config(
@@ -15,10 +17,31 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-from app.auth_ui import ensure_authenticated_session, render_auth_gate  # noqa: E402
-from app.navigation import render_sidebar  # noqa: E402
-from app.state import hydrate_workflow_on_start, init_session_state  # noqa: E402
-from services.workflow_manager import workflow_request_scope  # noqa: E402
+
+def _drop_project_modules() -> None:
+    """Forget cached project modules so they are all re-imported from current source."""
+    for name in list(sys.modules):
+        if name.split(".")[0] in ("app", "services", "database") and name != "__main__":
+            # `app.py` itself can be registered as "app"; never drop the running script.
+            if getattr(sys.modules[name], "__file__", None) != __file__:
+                sys.modules.pop(name, None)
+
+
+# A redeploy without a restart can leave old modules in memory, which surfaces as
+# ImportError for newly added names. Reload once; a real error still raises.
+try:
+    from app.auth_ui import ensure_authenticated_session, render_auth_gate  # noqa: E402
+    from app.navigation import render_sidebar  # noqa: E402
+    from app.state import hydrate_workflow_on_start, init_session_state  # noqa: E402
+    from services.workflow_manager import workflow_request_scope  # noqa: E402
+    from app.ui import inject_styles as _preload_ui  # noqa: E402,F401
+except ImportError:
+    _drop_project_modules()
+    from app.auth_ui import ensure_authenticated_session, render_auth_gate  # noqa: E402
+    from app.navigation import render_sidebar  # noqa: E402
+    from app.state import hydrate_workflow_on_start, init_session_state  # noqa: E402
+    from services.workflow_manager import workflow_request_scope  # noqa: E402
+    from app.ui import inject_styles as _preload_ui  # noqa: E402,F401
 
 
 def main() -> None:

@@ -10,6 +10,35 @@ Built with **Python 3.12, Streamlit, Sarvam AI (`sarvamai 0.1.52`), Pydantic, Pl
 
 ---
 
+## The problem
+
+People often know what they should do and still do not start: the task is vague, too big, or due too soon. DoneSprint is for students and early-career professionals in India who work in English and Indian languages.
+
+Other productivity apps tell you what to do. DoneSprint helps you do it, handles the parts it safely can, and checks whether the result exists.
+
+**Live app:** https://donesprint-sarvam.streamlit.app/ · **Demo video:** not recorded yet ([demo script](docs/DEMO_SCRIPT.md))
+
+```mermaid
+flowchart LR
+  I[Text / voice / document] --> A[Analysis] --> P[Plan] --> H{Approval} --> T[Tools] --> V[Checks] --> R[Files] --> F[Focus sprint]
+```
+
+| Task analysis | Results |
+| --- | --- |
+| ![Analysis](docs/screenshots/analysis.png) | ![Results](docs/screenshots/results.png) |
+
+*Screenshots show the real interface with scripted AI replies.*
+
+## Known limitations
+
+- File checks confirm structure and keywords, not the quality of the advice.
+- Calendar files are downloads. Nothing is added to your calendar, and no email is sent.
+- Voice clips are limited to 30 seconds.
+- Supabase row-level security migrations are not in this repository ([details](docs/MILESTONE_25_IMPLEMENTATION_REPORT.md)).
+- Set `APP_TIMEZONE` if you are not in `Asia/Kolkata`.
+
+---
+
 ## Sarvam AI Multimodal Stack
 
 | Capability | Model ID | API | Module |

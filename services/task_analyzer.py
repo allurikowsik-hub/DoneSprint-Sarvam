@@ -6,6 +6,7 @@ import json
 from typing import Any, Optional
 
 from database.db import Database, get_db, utc_now_iso
+from services.clock import current_time_line
 from services.models import TaskAnalysisResult
 from services.sarvam_client import SarvamClientService, get_sarvam_client, load_prompt
 
@@ -47,7 +48,7 @@ class TaskAnalyzerService:
 
         memory_block = HistoryService(db=self.db).format_context_for_prompt(task, limit=3, use_semantic=True)
 
-        user_payload = f"Task: {task}"
+        user_payload = f"{current_time_line()}\nTask: {task}"
         if extra_context and extra_context.strip():
             user_payload += f"\nAdditional context / feeling: {extra_context.strip()}"
         if memory_block:

@@ -29,6 +29,7 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field
 
 from database.db import utc_now_iso
+from services.clock import current_time_line
 from services.action_engine import ActionEngineError, ActionEngineService
 from services.history_service import HistoryService
 from services.models import (
@@ -314,6 +315,7 @@ class AgentOrchestratorService:
         memory_block = self.history.format_context_for_prompt(cleaned_goal, limit=3, use_semantic=True)
 
         user_msg = (
+            f"{current_time_line()}\n"
             f"USER GOAL: {cleaned_goal}\n"
             + (f"ADDITIONAL CONTEXT: {extra_context.strip()}\n" if extra_context and extra_context.strip() else "")
             + (f"\n{memory_block}\n" if memory_block else "")

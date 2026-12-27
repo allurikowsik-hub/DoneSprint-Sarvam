@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import json
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import streamlit as st
@@ -941,6 +942,8 @@ def _render_agent_plan_tab(engine: ActionEngineService) -> None:
     step_num_by_id = {s.step_id: f"Step {i}" for i, s in enumerate(plan.steps, 1)}
     order_str = " → ".join(step_num_by_id.get(sid, sid) for sid in plan.execution_order)
     plan_status_lbl, p_fg, p_bg = friendly_status(plan.status)
+    if plan.status == "completed":
+        plan_status_lbl = "Files ready · your part comes next"
     st.markdown(
         f"""
         <div class="ds-card" style="border-color:rgba(99,102,241,0.42);margin-top:12px;">
@@ -1029,6 +1032,8 @@ def _render_agent_plan_tab(engine: ActionEngineService) -> None:
 
     for idx, step in enumerate(plan.steps, 1):
         badge = _step_status_badge_html(step.status)
+        if step.status in ("completed", "verified") and step.verification and step.verification.verified:
+            badge = badge.replace("Successfully completed", "File created and checked")
         deps_friendly = ", ".join(step_title_by_id.get(d, "earlier step") for d in step.depends_on)
         tool_friendly = friendly_tool_title(step.tool_name)
         dep_note = f" · After: {html.escape(deps_friendly)}" if deps_friendly else ""
@@ -1096,18 +1101,18 @@ def _render_agent_plan_tab(engine: ActionEngineService) -> None:
                         st.caption(f"{mark} `{chk.name}` — {chk.detail}")
             if step.error:
                 st.error(sanitize_error_for_user(step.error, context="step execution"))
-            if step.filename and step.saved_path:
-                from app.workspace_ui import render_artifact_downloads
+        if step.filename and step.saved_path:
+            from app.workspace_ui import render_artifact_downloads
 
-                render_artifact_downloads(
-                    step.saved_path,
-                    filename=step.filename,
-                    key_prefix=f"ag_step_{plan.plan_id}_{step.step_id}",
-                    show_preview=True,
-                    display_title=friendly_deliverable_title(step.filename, tool_name=step.tool_name, fallback=step.title),
-                    description=friendly_tool_description(step.tool_name),
-                    tool_name=step.tool_name,
-                )
+            render_artifact_downloads(
+                step.saved_path,
+                filename=step.filename,
+                key_prefix=f"ag_step_{plan.plan_id}_{step.step_id}",
+                show_preview=True,
+                display_title=friendly_deliverable_title(step.filename, tool_name=step.tool_name, fallback=step.title),
+                description=friendly_tool_description(step.tool_name),
+                tool_name=step.tool_name,
+            )
 
         if step.status == "proposed":
             sc1, sc2, _ = st.columns([1, 1, 2])
@@ -1708,6 +1713,18 @@ def render_action_center() -> None:
                             mime="text/markdown",
                             key=f"ac_dl_{row['id']}",
                         )
+                        if row["action_type"] == "create_schedule_plan":
+                            ics = engine.read_user_artifact_bytes(
+                                filename=str(Path(row["filename"]).with_suffix(".ics"))
+                            )
+                            if ics:
+                                st.download_button(
+                                    label="⬇ Download calendar schedule",
+                                    data=ics[0],
+                                    file_name=ics[1],
+                                    mime="text/calendar",
+                                    key=f"ac_dl_ics_{row['id']}",
+                                )
                     with d2:
                         if st.button("Remove File", key=f"ac_del_{row['id']}", use_container_width=True):
                             engine.delete_saved_action(row["id"])

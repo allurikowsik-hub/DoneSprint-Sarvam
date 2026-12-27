@@ -30,6 +30,7 @@ from pydantic import BaseModel
 
 from database.db import Database, get_db, utc_now_iso
 from services.auth_service import safe_user_dir_segment
+from services.clock import current_time_line, upcoming_slot
 from services.models import (
     ActionProposal,
     ActionProposalLLMOutput,
@@ -251,11 +252,21 @@ class ActionEngineService:
         except Exception as exc:
             raise ActionEngineError(f"Invalid inputs for {spec.display_name}: {exc}") from exc
 
+        # Never draft or export a schedule dated in the past.
+        if spec.name == "create_schedule_plan":
+            day, start = upcoming_slot(
+                validated_inputs.start_date, validated_inputs.daily_start_time, validated_inputs.days
+            )
+            validated_inputs = validated_inputs.model_copy(
+                update={"start_date": day, "daily_start_time": start}
+            )
+
         system_prompt = load_prompt("system_prompt.txt")
         action_prompt = load_prompt("action_engine.txt")
 
         payload_pretty = json.dumps(validated_inputs.model_dump(), indent=2)
         user_msg = (
+            f"{current_time_line()}\n"
             f"Requested Tool: {spec.name} ({spec.display_name})\n"
             f"Tool Output Requirements:\n{spec.prompt_instruction}\n\n"
             f"Validated Inputs:\n{payload_pretty}"

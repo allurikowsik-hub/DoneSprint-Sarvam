@@ -21,6 +21,7 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field
 
+from services.clock import local_now
 from database.db import BASE_DIR, utc_now_iso
 from services.history_service import HistoryService
 from services.models import (
@@ -157,9 +158,9 @@ def build_ics_calendar(
 
     # Resolve start date
     try:
-        base_date = datetime.strptime(start_date.strip(), "%Y-%m-%d").date() if start_date.strip() else datetime.now(timezone.utc).date()
+        base_date = datetime.strptime(start_date.strip(), "%Y-%m-%d").date() if start_date.strip() else local_now().date()
     except ValueError:
-        base_date = datetime.now(timezone.utc).date()
+        base_date = local_now().date()
 
     # Resolve start hour/minute
     m = re.match(r"^(\d{1,2}):(\d{2})$", (daily_start_time or "09:00").strip())

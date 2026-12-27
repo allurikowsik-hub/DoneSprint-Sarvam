@@ -1,4 +1,4 @@
-"""Sidebar navigation, branding, live sprint indicator, and API status pill."""
+"""Sidebar workflow navigation, stage locks, branding, live sprint badge, and API status."""
 
 from __future__ import annotations
 
@@ -6,31 +6,39 @@ import html
 import streamlit as st
 
 try:
-    from app.state import NAV_PAGES, apply_pending_navigation, navigate_to, sign_out_session
+    from app.state import apply_pending_navigation, navigate_to, sign_out_session
 except ImportError:
     import importlib
     import app.state as _stale_app_state
 
     importlib.reload(_stale_app_state)
-    from app.state import NAV_PAGES, apply_pending_navigation, navigate_to, sign_out_session
+    from app.state import apply_pending_navigation, navigate_to, sign_out_session
+
 from services.auth_service import SupabaseAuthService
 from services.focus_sprint import compute_remaining_seconds, format_mm_ss
 from services.sarvam_client import get_sarvam_client
+from services.workflow_manager import STAGE_BY_KEY, WorkflowManager
 
 NAV_LABELS: dict[str, str] = {
-    "Overview": "⌂  Overview",
-    "Task Analysis": "◎  Task Analysis",
-    "AI Action Center": "⚡  AI Action Center",
-    "Focus Sprint": "◷  Focus Sprint",
-    "Sprint History": "▤  Sprint History",
+    "Overview": "1. Task Intake",
+    "Task Analysis": "2. Task Analysis",
+    "AI Action Center": "3. AI Action Center",
+    "Focus Sprint": "6. Focus Sprint",
+    "Sprint History": "7. History",
     "Productivity Insights": "◈  Productivity Insights",
     "Settings": "⚙  Settings",
 }
 
 
 def render_sidebar() -> str:
-    """Render the polished dark SaaS sidebar and return the active page key."""
+    """Render workflow-enforced sidebar and return the validated active page key."""
     apply_pending_navigation()
+    wf = WorkflowManager()
+    stage_infos = wf.get_stage_statuses()
+    active_task = wf.get_active_task(reconcile=True)
+
+    current_page = st.session_state.get("current_page", "Overview")
+    current_subtab = st.session_state.get("action_center_subtab", "plan")
 
     with st.sidebar:
         st.markdown(
@@ -46,8 +54,36 @@ def render_sidebar() -> str:
             unsafe_allow_html=True,
         )
 
-        # Active Sprint live indicator badge
+        # Current workflow stage pill
+        cur_stage_key = active_task.current_stage if active_task else "task_intake"
+        cur_meta = STAGE_BY_KEY.get(cur_stage_key, {"label": "1. Task Intake", "step_num": 1})
+        task_badge_line = (
+            html.escape((active_task.task_text or "")[:34])
+            if active_task and active_task.task_submitted
+            else "No active task yet"
+        )
+        done_pill = " · COMPLETED" if (active_task and active_task.workflow_completed) else ""
+        st.markdown(
+            f"""
+            <div class="ds-sidebar-footer" style="margin-bottom:10px;border-color:rgba(99,102,241,0.35);">
+                <div class="ds-status-row">
+                    <span class="ds-dot" style="background:{'#10B981' if (active_task and active_task.workflow_completed) else '#6366F1'};"></span>
+                    <span class="ds-status-text" style="font-size:0.78rem;">Current Stage{done_pill}</span>
+                </div>
+                <div style="font-weight:700;color:#F8FAFC;font-size:0.86rem;margin-top:2px;">
+                    {html.escape(cur_meta['label'])}
+                </div>
+                <div class="ds-status-sub" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                    {task_badge_line}
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        # Active Sprint live indicator badge (only clickable when Focus Sprint is unlocked)
         active = st.session_state.get("active_sprint")
+        sprint_nav = wf.validate_navigation("focus_sprint")
         if active and not active.get("finalized"):
             rem = compute_remaining_seconds(active)
             status = active.get("timer_status", "idle")
@@ -67,28 +103,67 @@ def render_sidebar() -> str:
                 """,
                 unsafe_allow_html=True,
             )
-            if st.button("Jump to Active Sprint →", key="sb_jump_sprint", use_container_width=True):
-                navigate_to("Focus Sprint")
+            if st.button(
+                "Jump to Active Sprint →",
+                key="sb_jump_sprint",
+                disabled=not sprint_nav.allowed,
+                help=None if sprint_nav.allowed else sprint_nav.reason,
+                use_container_width=True,
+            ):
+                navigate_to("focus_sprint")
                 st.rerun()
 
-        st.markdown('<div class="ds-nav-section-label">WORKSPACE</div>', unsafe_allow_html=True)
+        st.markdown('<div class="ds-nav-section-label">WORKFLOW STAGES</div>', unsafe_allow_html=True)
 
-        current_index = (
-            NAV_PAGES.index(st.session_state["current_page"])
-            if st.session_state["current_page"] in NAV_PAGES
-            else 0
-        )
-        selected = st.radio(
-            "Navigation",
-            options=NAV_PAGES,
-            index=current_index,
-            format_func=lambda k: NAV_LABELS.get(k, k),
-            key="sidebar_nav_radio",
-            label_visibility="collapsed",
-        )
-        st.session_state["current_page"] = selected
+        first_lock_reason = ""
+        for s_info in stage_infos:
+            if not s_info.unlocked and not first_lock_reason:
+                first_lock_reason = s_info.lock_reason
 
-        st.markdown("<div style='height: 18px;'></div>", unsafe_allow_html=True)
+            if s_info.status == "locked":
+                prefix = "🔒"
+            elif s_info.status == "completed":
+                prefix = "✓"
+            elif s_info.status == "current":
+                prefix = "●"
+            else:
+                prefix = "○"
+
+            is_viewing = current_page == s_info.page and (
+                s_info.subtab is None or current_subtab == s_info.subtab
+            )
+            btn_label = f"{prefix}  {s_info.label}"
+            if st.button(
+                btn_label,
+                key=f"sb_wf_{s_info.stage}",
+                type="primary" if is_viewing else "secondary",
+                disabled=not s_info.unlocked,
+                help=s_info.lock_reason if not s_info.unlocked else "Unlocked — click to open",
+                use_container_width=True,
+            ):
+                dec = navigate_to(s_info.stage)
+                if not dec.allowed:
+                    st.warning(dec.reason)
+                st.rerun()
+
+        if first_lock_reason:
+            st.caption(f"🔒 Next step required: {first_lock_reason}")
+
+        st.markdown('<div class="ds-nav-section-label" style="margin-top:10px;">INSIGHTS &amp; SETTINGS</div>', unsafe_allow_html=True)
+        for util_page, util_lbl in (
+            ("Productivity Insights", "◈  Productivity Insights"),
+            ("Settings", "⚙  Settings"),
+        ):
+            if st.button(
+                util_lbl,
+                key=f"sb_util_{util_page}",
+                type="primary" if current_page == util_page else "secondary",
+                use_container_width=True,
+            ):
+                navigate_to(util_page)
+                st.rerun()
+
+        st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
 
         # Footer API status indicator (never exposes key value!)
         ai_client = get_sarvam_client()
@@ -132,4 +207,4 @@ def render_sidebar() -> str:
             sign_out_session()
             st.rerun()
 
-    return selected
+    return str(st.session_state.get("current_page", "Overview"))

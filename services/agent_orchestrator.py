@@ -505,6 +505,68 @@ class AgentOrchestratorService:
             )
         return updated
 
+    def update_step_arguments(
+        self,
+        plan: AgentPlan,
+        step_id: str,
+        new_arguments: dict[str, Any],
+        *,
+        persist: bool = True,
+    ) -> AgentPlan:
+        """Update a step's arguments cleanly; editing an approved/executed step revokes its approval."""
+        step = next((s for s in plan.steps if s.step_id == step_id), None)
+        if step is None:
+            raise OrchestrationError(f"Step '{step_id}' not found in plan '{plan.plan_id}'.")
+
+        clean_args = self.registry.validate_args(step.tool_name, new_arguments)
+        if execution_fingerprint(step.tool_name, clean_args) == execution_fingerprint(step.tool_name, step.arguments):
+            return plan
+
+        was_approved_or_ran = step.status in ("approved", "completed", "verified", "failed", "skipped")
+        updated_steps = []
+        for s in plan.steps:
+            if s.step_id == step_id:
+                updated_steps.append(
+                    s.model_copy(
+                        update={
+                            "arguments": clean_args,
+                            "status": "proposed",
+                            "filename": None,
+                            "saved_path": None,
+                            "output_title": None,
+                            "output_summary": None,
+                            "record_id": None,
+                            "verification": None,
+                            "error": None,
+                            "started_at": None,
+                            "finished_at": None,
+                        }
+                    )
+                )
+            else:
+                updated_steps.append(s)
+
+        updated = plan.model_copy(
+            update={"steps": updated_steps, "status": compute_plan_status(updated_steps)}
+        )
+        if persist:
+            self.history.save_agent_plan(updated)
+            if was_approved_or_ran:
+                self.history.record_approval(
+                    updated.plan_id,
+                    step_id,
+                    "invalidated_input_change",
+                    reason="Step arguments were modified after prior approval/execution.",
+                )
+                self._safe_log(
+                    updated.plan_id,
+                    "approval_invalidated",
+                    "proposed",
+                    f"Approval for {step_id} revoked because action inputs were modified.",
+                    step_id=step_id,
+                )
+        return updated
+
     def approve_all_proposed(self, plan: AgentPlan, persist: bool = True) -> AgentPlan:
         approved_ids: list[str] = []
         updated_steps = []

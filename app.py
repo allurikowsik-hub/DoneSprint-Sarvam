@@ -17,7 +17,7 @@ st.set_page_config(
 
 from app.auth_ui import ensure_authenticated_session, render_auth_gate  # noqa: E402
 from app.navigation import render_sidebar  # noqa: E402
-from app.state import init_session_state  # noqa: E402
+from app.state import hydrate_workflow_on_start, init_session_state  # noqa: E402
 from app.ui import (  # noqa: E402
     inject_styles,
     render_action_center,
@@ -39,7 +39,13 @@ def main() -> None:
         render_auth_gate()
         return
 
+    hydrate_workflow_on_start()
     page = render_sidebar()
+
+    block_msg = str(st.session_state.get("workflow_block_notice") or "").strip()
+    if block_msg:
+        st.warning(f"🔒 {block_msg}")
+        st.session_state["workflow_block_notice"] = ""
 
     routes = {
         "Overview": render_overview,

@@ -17,7 +17,7 @@ from typing import Any, Callable, Optional
 
 import streamlit as st
 
-from app.state import navigate_to
+from app.state import navigate_to, sync_session_from_workflow_task
 from services.agent_orchestrator import (
     AgentOrchestratorService,
     AgentPlan,
@@ -30,6 +30,7 @@ from services.models import ActionProposal, TaskOutcomeContract
 from services.procrastination_detector import get_blocker_meta
 from services.sarvam_client import SarvamServiceError
 from services.task_analyzer import TaskAnalyzerService
+from services.workflow_manager import WorkflowManager, WorkflowValidationError
 from services.workspace_tools import ChecklistExecutorService, WorkspaceToolError
 
 CONTRACT_STATUS_STYLE: dict[str, tuple[str, str, str]] = {
@@ -179,6 +180,32 @@ def _load_linked_plan(contract: TaskOutcomeContract, history: HistoryService) ->
         return None
 
 
+def _render_workflow_stepper(wf: WorkflowManager) -> None:
+    """Display sequential workflow stage badges cleanly across the workspace top."""
+    infos = wf.get_stage_statuses()
+    active_task = wf.get_active_task(reconcile=False)
+    chips: list[str] = []
+    for info in infos:
+        if info.status == "completed":
+            color, bg, icon = ("#10B981", "rgba(16,185,129,0.14)", "✓")
+        elif info.status == "current":
+            color, bg, icon = ("#A5B4FC", "rgba(99,102,241,0.22)", "●")
+        elif info.status == "available":
+            color, bg, icon = ("#38BDF8", "rgba(56,189,248,0.14)", "○")
+        else:
+            color, bg, icon = ("#64748B", "rgba(100,116,139,0.10)", "🔒")
+        chips.append(
+            f'<span class="ds-badge" style="color:{color};background:{bg};border-color:{color}55;font-size:0.74rem;">'
+            f"{icon} {html.escape(info.label)}</span>"
+        )
+    st.markdown(
+        f'<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;">{"".join(chips)}</div>',
+        unsafe_allow_html=True,
+    )
+    if active_task and active_task.stale_notice:
+        st.info(active_task.stale_notice)
+
+
 def render_execution_workspace(
     *,
     kpi_card_fn: Callable[..., None],
@@ -189,27 +216,76 @@ def render_execution_workspace(
     status_badge_fn: Callable[[str], str],
     format_timestamp_fn: Callable[[Optional[str]], str],
 ) -> None:
-    """Render the new Milestone E 5-Question Execution Workspace on the landing Overview page."""
+    """Render Stage 1 (Task Intake) & the sequential 5-Question Execution Workspace."""
     history = HistoryService()
     orchestrator = AgentOrchestratorService(history_service=history)
     checklist_exec = ChecklistExecutorService(history_service=history)
-    stats = history.get_statistics()
+    wf = WorkflowManager(db=history.db)
 
     st.markdown(
         """
         <div class="ds-hero">
-            <span class="ds-hero-kicker">AI Execution Partner · Powered by Sarvam AI</span>
+            <span class="ds-hero-kicker">Stage 1 · Task Intake &amp; Guided Execution</span>
             <h1 class="ds-hero-title">What's the one thing you've been postponing?</h1>
             <p class="ds-hero-sub">
-                Tell DoneSprint what you're delaying. It diagnoses the blocker, safely executes what it can,
-                asks permission before saving deliverables, verifies every output, and guides you through the rest.
+                Follow each stage in order: Submit your task → Review &amp; confirm Task Analysis →
+                Build a plan → Approve actions → Execute &amp; verify → Start Focus Sprint.
             </p>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
+    _render_workflow_stepper(wf)
     missing_key_banner_fn()
+
+    # Resume incomplete/saved workflow tasks or start a fresh task cleanly
+    saved_wf_tasks = wf.list_tasks(include_completed=True)
+    active_task = wf.get_active_task(reconcile=True)
+    if saved_wf_tasks:
+        w_opts = [t.task_id for t in saved_wf_tasks]
+        w_labels = {
+            t.task_id: (
+                f"{'✓ DONE' if t.workflow_completed else 'IN PROGRESS'} · "
+                f"{t.task_text[:52]} ({t.current_stage.replace('_', ' ')})"
+            )
+            for t in saved_wf_tasks
+        }
+        cur_w_idx = w_opts.index(active_task.task_id) if (active_task and active_task.task_id in w_opts) else 0
+        wc1, wc2, wc3 = st.columns([3.0, 0.9, 1.0])
+        picked_wf = wc1.selectbox(
+            "Saved tasks",
+            options=w_opts,
+            index=cur_w_idx,
+            format_func=lambda tid: w_labels[tid],
+            key="wf_resume_picker",
+            label_visibility="collapsed",
+        )
+        if wc2.button("Resume Task", key="wf_resume_btn", use_container_width=True):
+            try:
+                resumed = wf.resume_task(picked_wf)
+                sync_session_from_workflow_task(resumed)
+                navigate_to(resumed.current_stage)
+                st.rerun()
+            except WorkflowValidationError as exc:
+                st.error(str(exc))
+        if wc3.button("＋ New Task", key="wf_new_task_btn", use_container_width=True):
+            wf.start_new_task()
+            for k in (
+                "ov_task_input_draft",
+                "task_input_draft",
+                "task_context_draft",
+                "doc_source_reference",
+                "last_analysis",
+                "agent_plan",
+                "active_contract_id",
+                "active_contract",
+                "staged_step_preview",
+                "pending_proposal",
+                "last_approved_action",
+            ):
+                st.session_state[k] = "" if k.endswith(("draft", "reference")) else None
+            st.rerun()
 
     # Source doc indicator with explicit clear button (fixes stale banner issue)
     if st.session_state.get("doc_source_reference"):
@@ -238,16 +314,23 @@ def render_execution_workspace(
             st.session_state["task_input_draft"] = ex
             st.rerun()
 
-    in_c1, in_c2, in_c3, in_c4 = st.columns([1.5, 1.0, 1.0, 1.0])
+    sprint_nav = wf.validate_navigation("focus_sprint")
+    in_c1, in_c2, in_c3, in_c4 = st.columns([1.6, 0.95, 0.95, 1.0])
     run_workspace = in_c1.button(
-        "Diagnose & Build Plan →",
+        "Submit Task & Continue to Analysis →",
         type="primary",
         use_container_width=True,
         key="ov_run_contract_btn",
     )
     show_voice = in_c2.toggle("🎙 Voice", value=False, key="ov_show_voice_tog")
     show_doc = in_c3.toggle("📄 Document", value=False, key="ov_show_doc_tog")
-    quick_sprint = in_c4.button("⏱ 15m Sprint", use_container_width=True, key="ov_quick_sprint_btn")
+    quick_sprint = in_c4.button(
+        "⏱ 15m Sprint" if sprint_nav.allowed else "🔒 15m Sprint",
+        disabled=not sprint_nav.allowed,
+        help=None if sprint_nav.allowed else sprint_nav.reason,
+        use_container_width=True,
+        key="ov_quick_sprint_btn",
+    )
 
     if show_voice:
         voice_panel_fn()
@@ -255,29 +338,35 @@ def render_execution_workspace(
         document_panel_fn()
 
     if quick_sprint:
-        if task_input.strip():
-            st.session_state["sprint_prefill_task"] = task_input.strip()
-        navigate_to("Focus Sprint")
+        navigate_to("focus_sprint")
         st.rerun()
 
     if run_workspace:
         cleaned = task_input.strip()
-        if len(cleaned) < 4:
-            st.warning("Describe your task in a few words first.")
+        if len(cleaned) < 5:
+            st.warning("Please submit your task first (at least a few words).")
         else:
             st.session_state["ov_task_input_draft"] = cleaned
             st.session_state["task_input_draft"] = cleaned
-            with st.spinner("1/2 Diagnosing blocker & defining measurable outcome…"):
+            src_ref = st.session_state.get("doc_source_reference", "")
+            intake_src = "document" if src_ref else ("example" if cleaned in WORKSPACE_EXAMPLES else "text")
+            with st.spinner("Saving task & analyzing blocker (confirmation required next)…"):
                 try:
+                    wf_task = wf.submit_task(
+                        cleaned,
+                        extra_context=st.session_state.get("task_context_draft", ""),
+                        intake_source=intake_src,  # type: ignore[arg-type]
+                        source_reference=src_ref,
+                    )
                     analysis, analysis_id = TaskAnalyzerService().analyze_task(cleaned, save_to_db=True)
                     an_payload = analysis.model_dump()
                     an_payload["raw_task"] = cleaned
                     an_payload["analysis_id"] = analysis_id
                     st.session_state["last_analysis"] = an_payload
+                    st.session_state["agent_plan"] = None
+                    st.session_state["staged_step_preview"] = None
 
-                    # Link attached document extraction to this real analysis row if present
                     ext = st.session_state.get("last_doc_extraction")
-                    src_ref = st.session_state.get("doc_source_reference", "")
                     if isinstance(ext, dict) and ext.get("extraction_id") and src_ref:
                         try:
                             DocumentService().mark_extraction_confirmed(
@@ -287,44 +376,35 @@ def render_execution_workspace(
                         except Exception:
                             pass
 
-                    route = orchestrator.evaluate_task_route(
-                        cleaned,
-                        suggested_tool=analysis.suggested_action_tool,
-                        extra_context=f"Detected blocker: {analysis.detected_blocker}. {src_ref}".strip(),
-                    )
-                    st.session_state["last_task_route"] = route.model_dump()
-
-                    plan: Optional[AgentPlan] = None
-                    if route.can_generate_plan:
-                        with st.spinner("2/2 Selecting registered tools & building execution plan…"):
-                            plan = orchestrator.create_plan(
-                                goal=cleaned,
-                                extra_context=f"Detected blocker: {analysis.detected_blocker}. {src_ref}".strip(),
-                            )
-                            st.session_state["agent_plan"] = plan.model_dump()
-                    else:
-                        st.session_state["agent_plan"] = None
-
                     contract = orchestrator.build_outcome_contract(
                         task_title=analysis.task_summary[:120],
                         original_instruction=cleaned,
                         analysis=analysis,
-                        plan=plan,
+                        plan=None,  # Never create or attach a plan prior to Task Analysis confirmation!
                         linked_analysis_id=analysis_id,
                         source_reference=src_ref,
                     )
+                    wf_task = wf.record_analysis(analysis, analysis_id=analysis_id, raw_task=cleaned)
+                    # Persist contract link inside task state cleanly
+                    store = wf.load_store()
+                    if wf_task.task_id in store.tasks:
+                        store.tasks[wf_task.task_id] = store.tasks[wf_task.task_id].model_copy(
+                            update={"linked_contract_id": contract.contract_id}
+                        )
+                        wf.save_store(store)
+
                     st.session_state["active_contract_id"] = contract.contract_id
                     st.session_state["active_contract"] = contract.model_dump()
-                    st.session_state["staged_step_preview"] = None
+                    navigate_to("task_analysis")
                     st.rerun()
-                except (ValueError, OrchestrationError, SarvamServiceError) as exc:
+                except (ValueError, WorkflowValidationError, OrchestrationError, SarvamServiceError) as exc:
                     st.error(str(exc))
 
     # ── Contract Switcher (resume any persisted Task Outcome Contract) ──
     saved_contracts = history.list_task_contracts(limit=10)
     contract = _load_or_sync_active_contract(history)
 
-    if saved_contracts:
+    if saved_contracts and contract is not None:
         opts = [c["contract_id"] for c in saved_contracts]
         labels = {
             c["contract_id"]: (
@@ -337,7 +417,7 @@ def render_execution_workspace(
         cur_idx = opts.index(contract.contract_id) if (contract and contract.contract_id in opts) else 0
         rc1, rc2 = st.columns([3.4, 0.8])
         picked_id = rc1.selectbox(
-            "Active or saved execution contract",
+            "Active execution contract",
             options=opts,
             index=cur_idx,
             format_func=lambda k: labels[k],
@@ -437,12 +517,20 @@ def render_execution_workspace(
             '<div class="ds-card-title" style="margin-top:10px;">3 &amp; 4 · Execution Plan &amp; Approvals</div>',
             unsafe_allow_html=True,
         )
+        ac_gate = wf.validate_navigation("action_center")
+        exec_gate = wf.validate_navigation("execution")
+        sprint_gate = wf.validate_navigation("focus_sprint")
         route_info = orchestrator.evaluate_task_route(
             contract.original_instruction,
             suggested_tool=(st.session_state.get("last_analysis") or {}).get("suggested_action_tool"),
             extra_context=contract.source_reference or "",
         )
-        if plan is None:
+        if not ac_gate.allowed:
+            st.warning(f"🔒 {ac_gate.reason}")
+            if st.button("Review & Confirm Task Analysis (Stage 2) →", type="primary", key="ov_go_stage2_btn"):
+                navigate_to("task_analysis")
+                st.rerun()
+        elif plan is None:
             if route_info.category == "UNAVAILABLE_CAPABILITY":
                 st.warning(f"**Route: {route_info.category}** — {route_info.reason}")
                 if route_info.clarification_questions:
@@ -452,7 +540,7 @@ def render_execution_workspace(
             else:
                 st.info(
                     f"**Route: {route_info.category}** — {route_info.reason} "
-                    "Generate the multi-step plan below or jump into a 15-minute Focus Sprint."
+                    "Generate your execution plan below or open AI Action Center."
                 )
             np1, np2 = st.columns(2)
             if route_info.can_generate_plan:
@@ -464,6 +552,7 @@ def render_execution_workspace(
                                 extra_context=contract.source_reference or "",
                             )
                             contract = orchestrator.sync_contract_with_plan(contract, new_plan)
+                            wf.attach_plan(new_plan, contract_id=contract.contract_id)
                             st.session_state["agent_plan"] = new_plan.model_dump()
                             st.session_state["active_contract"] = contract.model_dump()
                             st.rerun()
@@ -471,16 +560,22 @@ def render_execution_workspace(
                             st.error(str(exc))
             else:
                 np1.button(
-                    "Agent Plan Unavailable (Clarify or Use Sprint)",
+                    "Agent Plan Unavailable (Clarify Task First)",
                     disabled=True,
                     use_container_width=True,
                     key="ov_gen_plan_disabled",
                 )
-            if np2.button("Launch 15-Min Focus Sprint →", use_container_width=True, key="ov_contract_to_sprint"):
+            if np2.button(
+                "Launch 15-Min Focus Sprint →" if sprint_gate.allowed else "🔒 Launch Focus Sprint (Finish Execution First)",
+                disabled=not sprint_gate.allowed,
+                help=None if sprint_gate.allowed else sprint_gate.reason,
+                use_container_width=True,
+                key="ov_contract_to_sprint",
+            ):
                 st.session_state["sprint_prefill_task"] = contract.original_instruction
                 st.session_state["sprint_prefill_blocker"] = contract.blocker_category
                 st.session_state["sprint_prefill_hint"] = contract.first_action
-                navigate_to("Focus Sprint")
+                navigate_to("focus_sprint")
                 st.rerun()
         else:
             st.caption(
@@ -523,12 +618,14 @@ def render_execution_workspace(
                     if pc2.button(f"Approve {step.step_id}", key=f"ov_app_{step.step_id}", use_container_width=True):
                         plan = orchestrator.approve_step(plan, step.step_id)
                         contract = orchestrator.sync_contract_with_plan(contract, plan)
+                        wf.sync_plan_state(plan, contract_id=contract.contract_id)
                         st.session_state["agent_plan"] = plan.model_dump()
                         st.session_state["active_contract"] = contract.model_dump()
                         st.rerun()
                     if pc3.button(f"Reject {step.step_id}", key=f"ov_rej_{step.step_id}", use_container_width=True):
                         plan = orchestrator.reject_step(plan, step.step_id)
                         contract = orchestrator.sync_contract_with_plan(contract, plan)
+                        wf.sync_plan_state(plan, contract_id=contract.contract_id)
                         st.session_state["agent_plan"] = plan.model_dump()
                         st.session_state["active_contract"] = contract.model_dump()
                         st.rerun()
@@ -536,6 +633,7 @@ def render_execution_workspace(
                     if st.button(f"↻ Retry {step.step_id}", key=f"ov_ret_{step.step_id}"):
                         plan = orchestrator.retry_step(plan, step.step_id)
                         contract = orchestrator.sync_contract_with_plan(contract, plan)
+                        wf.sync_plan_state(plan, contract_id=contract.contract_id)
                         st.session_state["agent_plan"] = plan.model_dump()
                         st.session_state["active_contract"] = contract.model_dump()
                         st.rerun()
@@ -583,6 +681,7 @@ def render_execution_workspace(
                             edited_markdown=edited_md,
                         )
                         contract = orchestrator.sync_contract_with_plan(contract, plan)
+                        wf.sync_plan_state(plan, contract_id=contract.contract_id)
                         st.session_state["agent_plan"] = plan.model_dump()
                         st.session_state["active_contract"] = contract.model_dump()
                         st.session_state["staged_step_preview"] = None
@@ -599,19 +698,29 @@ def render_execution_workspace(
             if has_proposed and eb1.button("Approve All Proposed", use_container_width=True, key="ov_app_all"):
                 plan = orchestrator.approve_all_proposed(plan)
                 contract = orchestrator.sync_contract_with_plan(contract, plan)
+                wf.sync_plan_state(plan, contract_id=contract.contract_id)
                 st.session_state["agent_plan"] = plan.model_dump()
                 st.session_state["active_contract"] = contract.model_dump()
                 st.rerun()
-            if has_approved and eb2.button("▶ Execute & Verify Approved", type="primary", use_container_width=True, key="ov_exec_plan"):
+            if has_approved and eb2.button(
+                "▶ Execute & Verify Approved" if exec_gate.allowed else "🔒 Decide All Approvals First",
+                type="primary",
+                disabled=not exec_gate.allowed,
+                help=None if exec_gate.allowed else exec_gate.reason,
+                use_container_width=True,
+                key="ov_exec_plan",
+            ):
                 with st.spinner("Executing approved steps and running real verifiers…"):
                     plan = orchestrator.execute_approved_steps(plan)
                     contract = orchestrator.sync_contract_with_plan(contract, plan)
+                    wf.sync_plan_state(plan, contract_id=contract.contract_id)
                     st.session_state["agent_plan"] = plan.model_dump()
                     st.session_state["active_contract"] = contract.model_dump()
                 st.rerun()
             if (has_proposed or has_approved) and eb3.button("Cancel Pending", use_container_width=True, key="ov_cancel_plan"):
                 plan = orchestrator.cancel_plan(plan)
                 contract = orchestrator.sync_contract_with_plan(contract, plan)
+                wf.sync_plan_state(plan, contract_id=contract.contract_id)
                 st.session_state["agent_plan"] = plan.model_dump()
                 st.session_state["active_contract"] = contract.model_dump()
                 st.rerun()
@@ -707,6 +816,7 @@ def render_execution_workspace(
 
     # ── Compact Real Progress Footer (Sprints + Quick Navigation) ──
     st.markdown("<div style='height:18px;'></div>", unsafe_allow_html=True)
+    stats = history.get_statistics()
     c1, c2, c3, c4 = st.columns(4)
     with c1:
         focus_display = f"{stats['total_focus_min']:.0f} min" if stats["total_focus_min"] >= 1 else f"{stats['total_focus_sec']} sec"
@@ -718,15 +828,36 @@ def render_execution_workspace(
     with c4:
         kpi_card_fn("Execution Contracts", str(len(saved_contracts)), "Persisted outcome contracts", "#FCD34D")
 
+    ac_foot_gate = wf.validate_navigation("action_center")
+    sp_foot_gate = wf.validate_navigation("focus_sprint")
+    hs_foot_gate = wf.validate_navigation("history")
     nav1, nav2, nav3, nav4 = st.columns(4)
-    if nav1.button("Focus Sprint →", use_container_width=True, key="ov_foot_sprint"):
-        navigate_to("Focus Sprint")
+    if nav1.button(
+        "6. Focus Sprint →" if sp_foot_gate.allowed else "🔒 6. Focus Sprint",
+        disabled=not sp_foot_gate.allowed,
+        help=None if sp_foot_gate.allowed else sp_foot_gate.reason,
+        use_container_width=True,
+        key="ov_foot_sprint",
+    ):
+        navigate_to("focus_sprint")
         st.rerun()
-    if nav2.button("AI Action Center →", use_container_width=True, key="ov_foot_actions"):
-        navigate_to("AI Action Center")
+    if nav2.button(
+        "3. AI Action Center →" if ac_foot_gate.allowed else "🔒 3. AI Action Center",
+        disabled=not ac_foot_gate.allowed,
+        help=None if ac_foot_gate.allowed else ac_foot_gate.reason,
+        use_container_width=True,
+        key="ov_foot_actions",
+    ):
+        navigate_to("action_center")
         st.rerun()
-    if nav3.button("Sprint History →", use_container_width=True, key="ov_foot_history"):
-        navigate_to("Sprint History")
+    if nav3.button(
+        "7. History →" if hs_foot_gate.allowed else "🔒 7. History",
+        disabled=not hs_foot_gate.allowed,
+        help=None if hs_foot_gate.allowed else hs_foot_gate.reason,
+        use_container_width=True,
+        key="ov_foot_history",
+    ):
+        navigate_to("history")
         st.rerun()
     if nav4.button("Productivity Insights →", use_container_width=True, key="ov_foot_insights"):
         navigate_to("Productivity Insights")

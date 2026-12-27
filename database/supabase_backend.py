@@ -9,11 +9,49 @@ enforce tenant isolation at the database & storage engine level.
 from __future__ import annotations
 
 import os
+import threading
 from typing import Any, Iterable, Optional
 
 import httpx
 
 DEFAULT_STORAGE_BUCKET = "donesprint-artifacts"
+
+_SHARED_HTTP_LOCK = threading.Lock()
+_SHARED_HTTP_CLIENT: Optional[httpx.Client] = None
+
+
+def get_shared_http_client() -> httpx.Client:
+    """Return a process-wide pooled httpx.Client with ZERO default auth headers.
+
+    Every caller MUST pass per-request `Authorization` / `apikey` headers so
+    connections are safely reused across users without credential leakage.
+    """
+    global _SHARED_HTTP_CLIENT
+    client = _SHARED_HTTP_CLIENT
+    if client is None or client.is_closed:
+        with _SHARED_HTTP_LOCK:
+            client = _SHARED_HTTP_CLIENT
+            if client is None or client.is_closed:
+                client = httpx.Client(
+                    limits=httpx.Limits(
+                        max_connections=20,
+                        max_keepalive_connections=10,
+                        keepalive_expiry=30.0,
+                    ),
+                    timeout=httpx.Timeout(20.0, connect=8.0),
+                )
+                _SHARED_HTTP_CLIENT = client
+    return client
+
+
+def close_shared_http_client() -> None:
+    """Close and reset the shared pooled httpx.Client (cleanup / tests)."""
+    global _SHARED_HTTP_CLIENT
+    with _SHARED_HTTP_LOCK:
+        client = _SHARED_HTTP_CLIENT
+        _SHARED_HTTP_CLIENT = None
+    if client is not None and not client.is_closed:
+        client.close()
 
 
 class SupabaseBackendError(Exception):
@@ -68,17 +106,8 @@ class SupabasePostgRESTBackend:
         content: Optional[bytes] = None,
         headers: Optional[dict[str, str]] = None,
     ) -> httpx.Response:
-        if self._http is not None:
-            return self._http.request(
-                method,
-                url,
-                params=params,
-                json=json_body,
-                content=content,
-                headers=headers,
-                timeout=self.timeout,
-            )
-        return httpx.request(
+        client = self._http if self._http is not None else get_shared_http_client()
+        return client.request(
             method,
             url,
             params=params,

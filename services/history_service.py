@@ -183,6 +183,47 @@ class HistoryService:
             limit=int(limit),
         )
 
+    def list_sprints_with_details(
+        self,
+        *,
+        status_filter: Optional[str] = None,
+        blocker_filter: Optional[str] = None,
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        """Fetch sprints plus all steps & coach messages in 3 total queries (no N+1)."""
+        sprints = self.list_sprints(
+            status_filter=status_filter,
+            blocker_filter=blocker_filter,
+            limit=limit,
+        )
+        if not sprints:
+            return []
+        sprint_ids = [int(s["id"]) for s in sprints if s.get("id") is not None]
+        steps_by_sprint: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        msgs_by_sprint: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        if sprint_ids:
+            for st_row in self.db.select_rows(
+                "sprint_steps",
+                in_filters={"sprint_id": sprint_ids},
+                order_by="step_order",
+            ):
+                steps_by_sprint[int(st_row["sprint_id"])].append(st_row)
+            for msg_row in self.db.select_rows(
+                "coach_messages",
+                in_filters={"sprint_id": sprint_ids},
+                order_by="id",
+            ):
+                msgs_by_sprint[int(msg_row["sprint_id"])].append(msg_row)
+
+        enriched: list[dict[str, Any]] = []
+        for s in sprints:
+            sid = int(s["id"])
+            item = dict(s)
+            item["steps"] = steps_by_sprint.get(sid, [])
+            item["messages"] = msgs_by_sprint.get(sid, [])
+            enriched.append(item)
+        return enriched
+
     def delete_sprint(self, sprint_id: int) -> bool:
         existing = self.db.select_one("sprints", filters={"id": int(sprint_id)}, columns="id")
         if not existing:
@@ -190,9 +231,12 @@ class HistoryService:
         self.db.delete_rows("sprints", filters={"id": int(sprint_id)})
         return True
 
-    def get_statistics(self) -> dict[str, Any]:
+    def get_statistics(self, *, rows: Optional[list[dict[str, Any]]] = None) -> dict[str, Any]:
         """Compute accurate, non-fabricated statistics strictly from finalized/saved sprints."""
-        rows = self.db.select_rows("sprints", order_by="start_time")
+        if rows is None:
+            rows = self.db.select_rows("sprints", order_by="start_time")
+        else:
+            rows = sorted(rows, key=lambda r: str(r.get("start_time") or ""))
         # Include finalized sprints for completion rate; count all saved records carefully
         finalized = [r for r in rows if r["status"] in ("completed", "partial", "interrupted")]
         total_sprints = len(finalized)
@@ -253,6 +297,14 @@ class HistoryService:
     # Milestone 6: Persistent Multi-Step Agent Plans & Approval Audit Log
     # ─────────────────────────────────────────────────────────────────────
 
+    def _invalidate_wf_plans(self) -> None:
+        try:
+            from services.workflow_manager import invalidate_workflow_request_cache
+
+            invalidate_workflow_request_cache(plans_only=True)
+        except Exception:
+            pass
+
     def save_agent_plan(self, plan: Any) -> str:
         """Upsert an AgentPlan header and all of its step records."""
         now = utc_now_iso()
@@ -302,6 +354,7 @@ class HistoryService:
                 },
                 conflict_cols=["plan_id", "step_id"],
             )
+        self._invalidate_wf_plans()
         return str(plan.plan_id)
 
     def record_approval(
@@ -312,7 +365,7 @@ class HistoryService:
         reason: str = "",
     ) -> int:
         """Persist an explicit user approval or rejection decision."""
-        return self.db.insert_row(
+        row_id = self.db.insert_row(
             "agent_approvals",
             {
                 "plan_id": plan_id,
@@ -322,6 +375,8 @@ class HistoryService:
                 "decided_at": utc_now_iso(),
             },
         )
+        self._invalidate_wf_plans()
+        return row_id
 
     def list_agent_plans(self, limit: int = 25) -> list[dict[str, Any]]:
         rows = self.db.select_rows(
@@ -353,6 +408,52 @@ class HistoryService:
             row["execution_order"] = json.loads(row.get("execution_order_json") or "[]")
             row.update(counts_by_plan.get(row["plan_id"], {"total_steps": 0, "verified_steps": 0, "failed_steps": 0}))
         return rows
+
+    def list_agent_plans_with_details(self, limit: int = 15) -> list[dict[str, Any]]:
+        """Fetch recent agent plans with steps, approvals, and logs in 4 queries (no N+1)."""
+        plans = self.list_agent_plans(limit=limit)
+        if not plans:
+            return []
+        plan_ids = [str(p["plan_id"]) for p in plans]
+        steps_by_plan: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        approvals_by_plan: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        logs_by_plan: dict[str, list[dict[str, Any]]] = defaultdict(list)
+
+        for s in self.db.select_rows(
+            "agent_plan_steps",
+            in_filters={"plan_id": plan_ids},
+            order_by="step_order",
+        ):
+            s["arguments"] = json.loads(s.get("arguments_json") or "{}")
+            s["depends_on"] = json.loads(s.get("depends_on_json") or "[]")
+            s["requires_approval"] = bool(s.get("requires_approval"))
+            s["verification"] = json.loads(s["verification_json"]) if s.get("verification_json") else None
+            steps_by_plan[str(s["plan_id"])].append(s)
+
+        for ap in self.db.select_rows(
+            "agent_approvals",
+            in_filters={"plan_id": plan_ids},
+            order_by="id",
+        ):
+            approvals_by_plan[str(ap["plan_id"])].append(ap)
+
+        for lg in self.db.select_rows(
+            "agent_execution_logs",
+            in_filters={"plan_id": plan_ids},
+            order_by="id",
+        ):
+            lg["metadata"] = json.loads(lg.get("metadata_json") or "{}")
+            logs_by_plan[str(lg["plan_id"])].append(lg)
+
+        enriched: list[dict[str, Any]] = []
+        for p in plans:
+            pid = str(p["plan_id"])
+            item = dict(p)
+            item["steps"] = steps_by_plan.get(pid, [])
+            item["approvals"] = approvals_by_plan.get(pid, [])
+            item["execution_logs"] = logs_by_plan.get(pid, [])[-100:]
+            enriched.append(item)
+        return enriched
 
     def get_agent_plan_detail(self, plan_id: str) -> Optional[dict[str, Any]]:
         plan = self.db.select_one("agent_plans", filters={"plan_id": plan_id})
@@ -390,7 +491,7 @@ class HistoryService:
         metadata: Optional[dict[str, Any]] = None,
     ) -> int:
         """Persist a structured execution event for transparency, debugging, and retries."""
-        return self.db.insert_row(
+        row_id = self.db.insert_row(
             "agent_execution_logs",
             {
                 "plan_id": plan_id,
@@ -403,6 +504,8 @@ class HistoryService:
                 "created_at": utc_now_iso(),
             },
         )
+        self._invalidate_wf_plans()
+        return row_id
 
     def list_execution_logs(self, plan_id: str, limit: int = 60) -> list[dict[str, Any]]:
         rows = self.db.select_rows(
@@ -420,6 +523,7 @@ class HistoryService:
         if not existing:
             return False
         self.db.delete_rows("agent_plans", filters={"plan_id": plan_id})
+        self._invalidate_wf_plans()
         return True
 
     # ─────────────────────────────────────────────────────────────────────

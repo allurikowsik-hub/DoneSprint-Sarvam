@@ -7,9 +7,6 @@ import json
 from datetime import datetime
 from typing import Any
 
-import pandas as pd
-import plotly.express as px
-import plotly.graph_objects as go
 import streamlit as st
 
 from app.composer_ui import render_task_composer
@@ -847,8 +844,8 @@ def _render_agent_plan_tab(engine: ActionEngineService) -> None:
         st.info(active_wf.stale_notice)
 
     # Sub-stage visual indicator for Stages 3 -> 4 -> 5
-    app_gate = wf.validate_navigation("approval")
-    exec_gate = wf.validate_navigation("execution")
+    app_gate = wf.validate_navigation("approval", task=active_wf)
+    exec_gate = wf.validate_navigation("execution", task=active_wf)
     cur_subtab = st.session_state.get("action_center_subtab", "plan")
 
     sc1, sc2, sc3 = st.columns(3)
@@ -931,7 +928,9 @@ def _render_agent_plan_tab(engine: ActionEngineService) -> None:
 
     raw_plan = st.session_state.get("agent_plan")
     if not raw_plan and active_wf and active_wf.plan_id and active_wf.plan_exists:
-        raw_plan = HistoryService(db=engine.db).get_agent_plan_detail(active_wf.plan_id)
+        from services.workflow_manager import get_cached_plan_detail
+
+        raw_plan = get_cached_plan_detail(engine.db, active_wf.plan_id)
         if raw_plan:
             st.session_state["agent_plan"] = raw_plan
     if not raw_plan:
@@ -1196,7 +1195,7 @@ def _render_agent_plan_tab(engine: ActionEngineService) -> None:
 def _render_agent_history_section(history: HistoryService) -> None:
     st.markdown("<div style='height: 16px;'></div>", unsafe_allow_html=True)
     st.markdown('<div class="ds-card-title">Recent Action Plans</div>', unsafe_allow_html=True)
-    saved_plans = history.list_agent_plans(limit=15)
+    saved_plans = history.list_agent_plans_with_details(limit=15)
     if not saved_plans:
         st.caption("No saved action plans yet. Build a plan above to get started.")
         return
@@ -1207,9 +1206,7 @@ def _render_agent_history_section(history: HistoryService) -> None:
             f"{row.get('verified_steps', 0)}/{row.get('total_steps', 0)} completed  ·  {_format_timestamp(row['created_at'])}"
         )
         with st.expander(hdr):
-            detail = history.get_agent_plan_detail(row["plan_id"])
-            if not detail:
-                continue
+            detail = row
             st.write(f"**Summary:** {detail['summary']}")
             for idx, st_row in enumerate(detail.get("steps", []), 1):
                 st_lbl = friendly_status_label(st_row.get("status"))
@@ -2285,7 +2282,18 @@ def render_sprint_history() -> None:
                     navigate_to(resumed.current_stage)
                     st.rerun()
 
-    stats = history.get_statistics()
+    cur_status_f = str(st.session_state.get("hist_status_f", "All"))
+    cur_blocker_f = str(st.session_state.get("hist_blocker_f", "All"))
+    is_unfiltered = cur_status_f == "All" and cur_blocker_f == "All"
+    sprints = history.list_sprints_with_details(
+        status_filter=cur_status_f,
+        blocker_filter=cur_blocker_f,
+        limit=200,
+    )
+    if is_unfiltered and len(sprints) < 200:
+        stats = history.get_statistics(rows=sprints)
+    else:
+        stats = history.get_statistics()
 
     c1, c2, c3, c4 = st.columns(4)
     with c1:
@@ -2299,8 +2307,12 @@ def render_sprint_history() -> None:
 
     st.markdown("<div style='height: 14px;'></div>", unsafe_allow_html=True)
 
-    # Charts (only shown when real finalized data exists)
+    # Charts (only shown when real finalized data exists; lazy-imports pandas & plotly)
     if stats["total_sprints"] > 0:
+        import pandas as pd
+        import plotly.express as px
+        import plotly.graph_objects as go
+
         ch1, ch2 = st.columns([1.45, 1.0], gap="medium")
         with ch1:
             df_daily = pd.DataFrame(stats["daily_series"])
@@ -2354,11 +2366,15 @@ def render_sprint_history() -> None:
     status_filter = f1.selectbox("Filter status", ["All", "Completed", "Partial", "Interrupted", "In_progress"], key="hist_status_f")
     blocker_filter = f2.selectbox("Filter blocker", ["All"] + ALLOWED_BLOCKERS, key="hist_blocker_f")
 
-    sprints = history.list_sprints(status_filter=status_filter, blocker_filter=blocker_filter, limit=200)
+    if status_filter != cur_status_f or blocker_filter != cur_blocker_f:
+        sprints = history.list_sprints_with_details(status_filter=status_filter, blocker_filter=blocker_filter, limit=200)
     with f3:
         st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
         if sprints:
-            df_export = pd.DataFrame(sprints)
+            import pandas as pd
+
+            export_rows = [{k: v for k, v in sp.items() if k not in ("steps", "messages")} for sp in sprints]
+            df_export = pd.DataFrame(export_rows)
             st.download_button(
                 "⬇ Export CSV",
                 data=df_export.to_csv(index=False).encode("utf-8"),
@@ -2381,9 +2397,7 @@ def render_sprint_history() -> None:
             f"{sp['completed_steps']}/{sp['total_steps']} steps  ·  {dur_min}m  ·  {_format_timestamp(sp['start_time'])}"
         )
         with st.expander(header):
-            detail = history.get_sprint_detail(sp["id"])
-            if not detail:
-                continue
+            detail = sp
             d1, d2 = st.columns([1.4, 1])
             with d1:
                 st.write(f"**Objective:** {detail['sprint_objective']}")
@@ -2565,7 +2579,12 @@ def render_productivity_insights() -> None:
 
     st.markdown("<div style='height: 14px;'></div>", unsafe_allow_html=True)
 
-    # Estimated (Planned) vs Actual Time Chart
+    # Estimated (Planned) vs Actual Time Chart (lazy-imports pandas & plotly)
+    if ta["time_series"] or data["blocker_breakdown"] or data["interruption_reasons"]:
+        import pandas as pd
+        import plotly.express as px
+        import plotly.graph_objects as go
+
     if ta["time_series"]:
         tdf = pd.DataFrame(ta["time_series"])
         fig_time = go.Figure()

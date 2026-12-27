@@ -97,7 +97,11 @@ def render_artifact_downloads(
 
     ics_bytes: Optional[bytes] = None
     ics_name = Path(dl_name).with_suffix(".ics").name
-    if Path(dl_name).suffix.lower() != ".ics":
+    should_check_ics = Path(dl_name).suffix.lower() != ".ics" and (
+        tool_name == "create_schedule_plan"
+        or (not tool_name and "schedule" in dl_name.lower())
+    )
+    if should_check_ics:
         try:
             ics_loaded = engine.read_user_artifact_bytes(filename=ics_name)
             if ics_loaded is not None:
@@ -183,7 +187,9 @@ def _load_linked_plan(contract: TaskOutcomeContract, history: HistoryService) ->
             return AgentPlan.model_validate(session_plan)
         except Exception:
             pass
-    detail = history.get_agent_plan_detail(contract.linked_plan_id)
+    from services.workflow_manager import get_cached_plan_detail
+
+    detail = get_cached_plan_detail(history.db, contract.linked_plan_id)
     if not detail:
         return None
     try:
@@ -202,10 +208,20 @@ def _load_linked_plan(contract: TaskOutcomeContract, history: HistoryService) ->
         return None
 
 
-def _render_workflow_stepper(wf: WorkflowManager) -> None:
+def _render_workflow_stepper(
+    wf: WorkflowManager,
+    *,
+    active_task: Any = None,
+    stage_infos: Any = None,
+) -> None:
     """Display sequential workflow stage badges cleanly across the workspace top."""
-    infos = wf.get_stage_statuses()
-    active_task = wf.get_active_task(reconcile=False)
+    if stage_infos is None or active_task is None:
+        loaded_task, loaded_infos = wf.get_snapshot(reconcile=stage_infos is None)
+        if active_task is None:
+            active_task = loaded_task
+        if stage_infos is None:
+            stage_infos = loaded_infos
+    infos = stage_infos
     chips: list[str] = []
     for info in infos:
         if info.status == "completed":
@@ -243,6 +259,7 @@ def render_execution_workspace(
     orchestrator = AgentOrchestratorService(history_service=history)
     checklist_exec = ChecklistExecutorService(history_service=history)
     wf = WorkflowManager(db=history.db)
+    active_task, stage_infos = wf.get_snapshot(reconcile=True)
 
     st.markdown(
         """
@@ -258,12 +275,11 @@ def render_execution_workspace(
         unsafe_allow_html=True,
     )
 
-    _render_workflow_stepper(wf)
+    _render_workflow_stepper(wf, active_task=active_task, stage_infos=stage_infos)
     missing_key_banner_fn()
 
     # Resume incomplete/saved workflow tasks or start a fresh task cleanly
     saved_wf_tasks = wf.list_tasks(include_completed=True)
-    active_task = wf.get_active_task(reconcile=True)
     if saved_wf_tasks:
         w_opts = [t.task_id for t in saved_wf_tasks]
         w_labels = {
@@ -511,9 +527,9 @@ def render_execution_workspace(
             '<div class="ds-card-title" style="margin-top:10px;">3 &amp; 4 · Execution Plan &amp; Approvals</div>',
             unsafe_allow_html=True,
         )
-        ac_gate = wf.validate_navigation("action_center")
-        exec_gate = wf.validate_navigation("execution")
-        sprint_gate = wf.validate_navigation("focus_sprint")
+        ac_gate = wf.validate_navigation("action_center", task=active_task)
+        exec_gate = wf.validate_navigation("execution", task=active_task)
+        sprint_gate = wf.validate_navigation("focus_sprint", task=active_task)
         route_info = orchestrator.evaluate_task_route(
             contract.original_instruction,
             suggested_tool=(st.session_state.get("last_analysis") or {}).get("suggested_action_tool"),
@@ -837,9 +853,9 @@ def render_execution_workspace(
     with c4:
         kpi_card_fn("Saved Tasks", str(len(saved_contracts)), "Tracked in workspace", "#FCD34D")
 
-    ac_foot_gate = wf.validate_navigation("action_center")
-    sp_foot_gate = wf.validate_navigation("focus_sprint")
-    hs_foot_gate = wf.validate_navigation("history")
+    ac_foot_gate = wf.validate_navigation("action_center", task=active_task)
+    sp_foot_gate = wf.validate_navigation("focus_sprint", task=active_task)
+    hs_foot_gate = wf.validate_navigation("history", task=active_task)
     nav1, nav2, nav3, nav4 = st.columns(4)
     if nav1.button(
         "6. Focus Sprint →" if sp_foot_gate.allowed else "🔒 6. Focus Sprint",

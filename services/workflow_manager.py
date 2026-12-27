@@ -15,10 +15,12 @@ before allowing navigation or stage actions.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import hashlib
 import json
 import uuid
-from typing import Any, Literal, Optional
+from typing import Any, Iterator, Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -26,6 +28,73 @@ from database.db import Database, get_db, utc_now_iso
 from services.agent_orchestrator import AgentOrchestratorService, AgentPlan, execution_fingerprint
 
 WORKFLOW_SETTING_KEY = "workflow_store_v1"
+
+_UNSET: Any = object()
+
+
+class _WorkflowRequestCache:
+    """Ephemeral per-request cache keyed strictly by (user_id, resolved_db_path)."""
+
+    def __init__(self) -> None:
+        self.stores: dict[tuple[str, str], WorkflowStore] = {}
+        self.reconciled_tasks: dict[tuple[str, str], Optional[WorkflowTaskState]] = {}
+        self.plan_details: dict[tuple[str, str, str], Optional[dict[str, Any]]] = {}
+
+    def clear(self) -> None:
+        self.stores.clear()
+        self.reconciled_tasks.clear()
+        self.plan_details.clear()
+
+    def clear_plans(self) -> None:
+        self.plan_details.clear()
+        self.reconciled_tasks.clear()
+
+
+_REQUEST_CACHE_VAR: contextvars.ContextVar[Optional[_WorkflowRequestCache]] = contextvars.ContextVar(
+    "donesprint_wf_request_cache",
+    default=None,
+)
+
+
+def invalidate_workflow_request_cache(*, plans_only: bool = False) -> None:
+    """Invalidate the current rerun's workflow cache immediately after any DB write."""
+    cache = _REQUEST_CACHE_VAR.get()
+    if cache is None:
+        return
+    if plans_only:
+        cache.clear_plans()
+    else:
+        cache.clear()
+
+
+def get_cached_plan_detail(db: Database, plan_id: str) -> Optional[dict[str, Any]]:
+    """Return cached plan detail for current user+request when inside workflow_request_scope."""
+    cache = _REQUEST_CACHE_VAR.get()
+    uid = db.user_id or ""
+    if cache is not None and uid:
+        key = (uid, str(db._resolved_db_path), str(plan_id))
+        if key in cache.plan_details:
+            val = cache.plan_details[key]
+            return dict(val) if val is not None else None
+    from services.history_service import HistoryService
+
+    detail = HistoryService(db=db).get_agent_plan_detail(plan_id)
+    if cache is not None and uid:
+        key = (uid, str(db._resolved_db_path), str(plan_id))
+        cache.plan_details[key] = dict(detail) if detail is not None else None
+    return detail
+
+
+@contextlib.contextmanager
+def workflow_request_scope() -> Iterator[_WorkflowRequestCache]:
+    """Activate a fresh, isolated per-rerun workflow cache and always clean it up."""
+    cache = _WorkflowRequestCache()
+    token = _REQUEST_CACHE_VAR.set(cache)
+    try:
+        yield cache
+    finally:
+        cache.clear()
+        _REQUEST_CACHE_VAR.reset(token)
 
 WorkflowStageKey = Literal[
     "task_intake",
@@ -223,13 +292,27 @@ class WorkflowManager:
             raise PermissionError("Authentication is required before accessing workflow state.")
         return uid
 
+    def _cache_key(self) -> Optional[tuple[str, str]]:
+        uid = self.db.user_id
+        if not uid:
+            return None
+        return (uid, str(self.db._resolved_db_path))
+
     def load_store(self) -> WorkflowStore:
         uid = self.db.user_id
         if not uid:
             return WorkflowStore()
+        cache = _REQUEST_CACHE_VAR.get()
+        ckey = self._cache_key()
+        if cache is not None and ckey is not None and ckey in cache.stores:
+            return cache.stores[ckey].model_copy(deep=True)
+
         raw = self.db.get_setting(WORKFLOW_SETTING_KEY)
         if not raw:
-            return WorkflowStore()
+            empty = WorkflowStore()
+            if cache is not None and ckey is not None:
+                cache.stores[ckey] = empty.model_copy(deep=True)
+            return empty
         try:
             payload = json.loads(raw)
             store = WorkflowStore.model_validate(payload)
@@ -238,9 +321,12 @@ class WorkflowManager:
                 tid: t for tid, t in store.tasks.items() if t.user_id == uid
             }
             active_id = store.active_task_id if store.active_task_id in scoped_tasks else None
-            return WorkflowStore(active_task_id=active_id, tasks=scoped_tasks)
+            result = WorkflowStore(active_task_id=active_id, tasks=scoped_tasks)
         except Exception:
-            return WorkflowStore()
+            result = WorkflowStore()
+        if cache is not None and ckey is not None:
+            cache.stores[ckey] = result.model_copy(deep=True)
+        return result
 
     def save_store(self, store: WorkflowStore) -> None:
         uid = self._require_user()
@@ -254,6 +340,11 @@ class WorkflowManager:
         active_id = store.active_task_id if store.active_task_id in trimmed_tasks else None
         clean_store = WorkflowStore(active_task_id=active_id, tasks=trimmed_tasks)
         self.db.set_setting(WORKFLOW_SETTING_KEY, json.dumps(clean_store.model_dump()))
+        cache = _REQUEST_CACHE_VAR.get()
+        ckey = self._cache_key()
+        if cache is not None and ckey is not None:
+            cache.stores[ckey] = clean_store.model_copy(deep=True)
+            cache.reconciled_tasks.pop(ckey, None)
 
     def _save_task(self, store: WorkflowStore, task: WorkflowTaskState, *, make_active: bool = True) -> WorkflowTaskState:
         task.updated_at = utc_now_iso()
@@ -297,10 +388,7 @@ class WorkflowManager:
             return task
 
         if task.plan_id:
-            from services.history_service import HistoryService
-
-            hist = HistoryService(db=self.db)
-            plan_dict = hist.get_agent_plan_detail(task.plan_id)
+            plan_dict = get_cached_plan_detail(self.db, task.plan_id)
             if plan_dict is None:
                 # Persisted plan was deleted or missing -> do not trust stale completion flags
                 task.plan_exists = False
@@ -325,17 +413,29 @@ class WorkflowManager:
         return task
 
     def get_active_task(self, *, reconcile: bool = True) -> Optional[WorkflowTaskState]:
+        cache = _REQUEST_CACHE_VAR.get()
+        ckey = self._cache_key()
+        if reconcile and cache is not None and ckey is not None and ckey in cache.reconciled_tasks:
+            cached = cache.reconciled_tasks[ckey]
+            return cached.model_copy(deep=True) if cached is not None else None
+
         store = self.load_store()
         if not store.active_task_id:
+            if reconcile and cache is not None and ckey is not None:
+                cache.reconciled_tasks[ckey] = None
             return None
         task = store.tasks.get(store.active_task_id)
         if task is None:
+            if reconcile and cache is not None and ckey is not None:
+                cache.reconciled_tasks[ckey] = None
             return None
         if reconcile:
             before = task.model_dump()
             reconciled = self._reconcile_task(task.model_copy(deep=True))
             if reconciled.model_dump() != before:
                 self._save_task(store, reconciled, make_active=True)
+            if cache is not None and ckey is not None:
+                cache.reconciled_tasks[ckey] = reconciled.model_copy(deep=True)
             return reconciled
         return task
 
@@ -874,14 +974,21 @@ class WorkflowManager:
             return bool(task.workflow_completed)
         return False
 
-    def get_stage_statuses(self) -> list[WorkflowStageInfo]:
-        task = self.get_active_task(reconcile=True)
-        current_stage: WorkflowStageKey = task.current_stage if task else "task_intake"
+    def get_snapshot(self, *, reconcile: bool = True) -> tuple[Optional[WorkflowTaskState], list[WorkflowStageInfo]]:
+        """Load & reconcile active task once and derive all stage statuses without extra queries."""
+        task = self.get_active_task(reconcile=reconcile)
+        return task, self.get_stage_statuses(task=task)
+
+    def get_stage_statuses(self, *, task: Any = _UNSET) -> list[WorkflowStageInfo]:
+        resolved_task: Optional[WorkflowTaskState] = (
+            self.get_active_task(reconcile=True) if task is _UNSET else task
+        )
+        current_stage: WorkflowStageKey = resolved_task.current_stage if resolved_task else "task_intake"
         infos: list[WorkflowStageInfo] = []
         for meta in STAGE_DEFINITIONS:
             key: WorkflowStageKey = meta["stage"]
-            unlocked, reason, _ = self._evaluate_stage_lock(key, task)
-            done = self._is_stage_completed(key, task)
+            unlocked, reason, _ = self._evaluate_stage_lock(key, resolved_task)
+            done = self._is_stage_completed(key, resolved_task)
             if not unlocked:
                 vstatus: StageVisualStatus = "locked"
             elif key == current_stage:
@@ -904,7 +1011,7 @@ class WorkflowManager:
             )
         return infos
 
-    def validate_navigation(self, target: str) -> NavigationDecision:
+    def validate_navigation(self, target: str, *, task: Any = _UNSET) -> NavigationDecision:
         """Validate navigation to a stage key or page name against active workflow prerequisites."""
         if target in UTILITY_PAGES:
             return NavigationDecision(
@@ -930,8 +1037,10 @@ class WorkflowManager:
                 redirect_page="Overview",
             )
 
-        task = self.get_active_task(reconcile=True)
-        unlocked, reason, req_stage = self._evaluate_stage_lock(stage_key, task)
+        resolved_task: Optional[WorkflowTaskState] = (
+            self.get_active_task(reconcile=True) if task is _UNSET else task
+        )
+        unlocked, reason, req_stage = self._evaluate_stage_lock(stage_key, resolved_task)
         if unlocked:
             meta = STAGE_BY_KEY[stage_key]
             return NavigationDecision(
@@ -969,6 +1078,9 @@ __all__ = [
     "WorkflowValidationError",
     "compute_analysis_hash",
     "compute_task_hash",
+    "get_cached_plan_detail",
+    "invalidate_workflow_request_cache",
+    "workflow_request_scope",
 ]
 
 WORKFLOW_STAGE_ORDER: tuple[str, ...] = tuple(d["stage"] for d in STAGE_DEFINITIONS)

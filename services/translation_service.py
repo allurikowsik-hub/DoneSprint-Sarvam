@@ -115,17 +115,18 @@ class TranslationResult(BaseModel):
 
 
 def get_preferred_translation_settings(db: Optional[Database] = None) -> dict[str, str]:
-    """Read saved multilingual preferences from SQLite user_settings."""
+    """Read saved multilingual preferences from user_settings in a single batched query."""
     store = db if db is not None else get_db()
-    lang = (store.get_setting("preferred_language") or DEFAULT_PREFERRED_LANGUAGE).strip()
+    vals = store.get_settings_many(("preferred_language", "translation_model", "translation_mode"))
+    lang = (vals.get("preferred_language") or DEFAULT_PREFERRED_LANGUAGE).strip()
     if lang not in ALL_TRANSLATION_LANGUAGES:
         lang = DEFAULT_PREFERRED_LANGUAGE
 
-    model = (store.get_setting("translation_model") or DEFAULT_TRANSLATION_MODEL).strip()
+    model = (vals.get("translation_model") or DEFAULT_TRANSLATION_MODEL).strip()
     if model not in SUPPORTED_TRANSLATION_MODELS:
         model = DEFAULT_TRANSLATION_MODEL
 
-    mode = (store.get_setting("translation_mode") or DEFAULT_TRANSLATION_MODE).strip()
+    mode = (vals.get("translation_mode") or DEFAULT_TRANSLATION_MODE).strip()
     if mode not in ALLOWED_MODES:
         mode = DEFAULT_TRANSLATION_MODE
 

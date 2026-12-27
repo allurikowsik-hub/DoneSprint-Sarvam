@@ -46,8 +46,12 @@ class SarvamResponseError(SarvamServiceError):
     """Raised when the model returns empty, invalid JSON, or schema-invalid output."""
 
 
+from functools import lru_cache
+
+
+@lru_cache(maxsize=32)
 def load_prompt(filename: str) -> str:
-    """Load a prompt template text file from the prompts/ directory."""
+    """Load and cache a static prompt template text file from the prompts/ directory."""
     path = PROMPTS_DIR / filename
     if not path.is_file():
         raise FileNotFoundError(f"Prompt file not found: {filename}")

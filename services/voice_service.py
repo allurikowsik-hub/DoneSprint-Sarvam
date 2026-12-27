@@ -188,24 +188,25 @@ def default_speaker_for_language(language_code: str) -> str:
 
 
 def get_preferred_voice_settings(db: Optional[Database] = None) -> dict[str, Any]:
-    """Read saved TTS preferences from SQLite user_settings with safe defaults."""
+    """Read saved TTS preferences from user_settings in a single batched query."""
     store = db if db is not None else get_db()
-    lang = (store.get_setting("tts_language") or DEFAULT_TTS_LANGUAGE).strip()
+    vals = store.get_settings_many(("tts_language", "tts_speaker", "tts_codec", "tts_pace"))
+    lang = (vals.get("tts_language") or DEFAULT_TTS_LANGUAGE).strip()
     if lang not in SUPPORTED_TTS_LANGUAGES:
         lang = DEFAULT_TTS_LANGUAGE
 
     valid_ids = {vid for vid, _ in get_voices_for_language(lang)}
     all_valid = {vid for items in CURATED_VOICES.values() for vid, _ in items}
-    speaker = (store.get_setting("tts_speaker") or default_speaker_for_language(lang)).strip()
+    speaker = (vals.get("tts_speaker") or default_speaker_for_language(lang)).strip()
     if speaker not in valid_ids and speaker not in all_valid:
         speaker = default_speaker_for_language(lang)
 
-    codec = (store.get_setting("tts_codec") or DEFAULT_TTS_CODEC).strip().lower()
+    codec = (vals.get("tts_codec") or DEFAULT_TTS_CODEC).strip().lower()
     if codec not in UI_TTS_CODECS:
         codec = DEFAULT_TTS_CODEC
 
     try:
-        pace = float(store.get_setting("tts_pace") or DEFAULT_PACE)
+        pace = float(vals.get("tts_pace") or DEFAULT_PACE)
     except ValueError:
         pace = DEFAULT_PACE
     pace = max(0.5, min(2.0, round(pace, 2)))

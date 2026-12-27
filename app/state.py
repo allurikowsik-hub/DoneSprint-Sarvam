@@ -111,6 +111,9 @@ def _read_default_sprint_minutes() -> int:
 
 def reset_user_session_state(*, preserve_auth: bool = True) -> None:
     """Wipe all user-owned state and dynamic widget keys on sign-out or account switch."""
+    from services.workflow_manager import invalidate_workflow_request_cache
+
+    invalidate_workflow_request_cache(plans_only=False)
     for key in USER_SCOPED_STATE_KEYS:
         st.session_state.pop(key, None)
     for k in list(st.session_state.keys()):
@@ -160,16 +163,16 @@ def sync_session_from_workflow_task(task: Any) -> None:
         st.session_state["last_analysis"] = None
 
     from services.history_service import HistoryService
+    from services.workflow_manager import get_cached_plan_detail
 
-    hist = HistoryService()
     if task.plan_id and task.plan_exists:
-        plan_dict = hist.get_agent_plan_detail(task.plan_id)
+        plan_dict = get_cached_plan_detail(get_db(), task.plan_id)
         st.session_state["agent_plan"] = plan_dict
     else:
         st.session_state["agent_plan"] = None
 
     if task.linked_contract_id:
-        ctr = hist.get_task_contract(task.linked_contract_id)
+        ctr = HistoryService().get_task_contract(task.linked_contract_id)
         st.session_state["active_contract_id"] = task.linked_contract_id if ctr else None
         st.session_state["active_contract"] = ctr
     else:
@@ -211,8 +214,6 @@ def hydrate_workflow_on_start() -> None:
 
 def init_session_state() -> None:
     """Initialize all persistent session_state keys once without clobbering active state."""
-    default_minutes = _read_default_sprint_minutes()
-
     defaults: dict[str, Any] = {
         "auth_session": None,
         "auth_user_id": None,
@@ -271,12 +272,16 @@ def init_session_state() -> None:
         "last_sprint_summary": None,
         # Feature 7 state
         "cached_ai_insights": None,
-        # Settings
-        "default_sprint_minutes": max(5, min(60, default_minutes)),
     }
     for key, value in defaults.items():
         if key not in st.session_state:
             st.session_state[key] = value
+    if "default_sprint_minutes" not in st.session_state:
+        st.session_state["default_sprint_minutes"] = (
+            _read_default_sprint_minutes()
+            if st.session_state.get("auth_user_id")
+            else max(5, min(60, int(os.getenv("DEFAULT_SPRINT_MINUTES", "15") or 15)))
+        )
     hydrate_workflow_on_start()
 
 

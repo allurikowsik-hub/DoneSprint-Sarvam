@@ -38,6 +38,16 @@ class AuthSession(BaseModel):
     provider: Literal["supabase", "local_dev"] = "supabase"
 
 
+_ENV_LOADED = False
+
+
+def _ensure_dotenv_loaded() -> None:
+    global _ENV_LOADED
+    if not _ENV_LOADED:
+        load_dotenv(BASE_DIR / ".env", override=False)
+        _ENV_LOADED = True
+
+
 def _read_st_secret(name: str) -> str:
     try:
         import streamlit as st
@@ -52,14 +62,19 @@ def _read_st_secret(name: str) -> str:
 
 def resolve_supabase_config() -> tuple[str, str]:
     """Return `(supabase_url, publishable_key)` without ever checking service_role keys."""
-    load_dotenv(BASE_DIR / ".env", override=False)
-    url = (os.getenv("SUPABASE_URL", "").strip() or _read_st_secret("SUPABASE_URL")).rstrip("/")
-    key = (
-        os.getenv("SUPABASE_PUBLISHABLE_KEY", "").strip()
-        or _read_st_secret("SUPABASE_PUBLISHABLE_KEY")
-        or os.getenv("SUPABASE_ANON_KEY", "").strip()
-        or _read_st_secret("SUPABASE_ANON_KEY")
-    )
+    _ensure_dotenv_loaded()
+    url = os.getenv("SUPABASE_URL", "").strip()
+    if not url:
+        url = _read_st_secret("SUPABASE_URL")
+    url = url.rstrip("/")
+
+    key = os.getenv("SUPABASE_PUBLISHABLE_KEY", "").strip()
+    if not key:
+        key = _read_st_secret("SUPABASE_PUBLISHABLE_KEY")
+    if not key:
+        key = os.getenv("SUPABASE_ANON_KEY", "").strip()
+    if not key:
+        key = _read_st_secret("SUPABASE_ANON_KEY")
     return url, key
 
 
@@ -144,6 +159,11 @@ class SupabaseAuthService:
             pass
         return f"{fallback} (HTTP {resp.status_code})."
 
+    def _http(self) -> httpx.Client:
+        from database.supabase_backend import get_shared_http_client
+
+        return get_shared_http_client()
+
     def sign_up(self, email: str, password: str) -> tuple[Optional[AuthSession], str]:
         """Register a new user. Returns `(AuthSession, message)` or `(None, confirm_email_msg)`."""
         if not self.is_configured():
@@ -152,7 +172,7 @@ class SupabaseAuthService:
         if "@" not in clean_email or len(password or "") < 6:
             raise AuthError("Enter a valid email address and a password of at least 6 characters.")
 
-        resp = httpx.post(
+        resp = self._http().post(
             f"{self.url}/auth/v1/signup",
             headers=self._headers(),
             json={"email": clean_email, "password": password},
@@ -190,7 +210,7 @@ class SupabaseAuthService:
         if not clean_email or not password:
             raise AuthError("Email and password are required.")
 
-        resp = httpx.post(
+        resp = self._http().post(
             f"{self.url}/auth/v1/token?grant_type=password",
             headers=self._headers(),
             json={"email": clean_email, "password": password},
@@ -219,7 +239,7 @@ class SupabaseAuthService:
         """Refresh an expiring JWT access token."""
         if not self.is_configured() or not refresh_token:
             raise AuthError("Cannot refresh session without a valid refresh token.")
-        resp = httpx.post(
+        resp = self._http().post(
             f"{self.url}/auth/v1/token?grant_type=refresh_token",
             headers=self._headers(),
             json={"refresh_token": refresh_token},
@@ -242,7 +262,7 @@ class SupabaseAuthService:
         """Verify access_token directly against Supabase `/auth/v1/user`."""
         if not self.is_configured() or not access_token:
             raise AuthError("Authentication token missing.")
-        resp = httpx.get(
+        resp = self._http().get(
             f"{self.url}/auth/v1/user",
             headers=self._headers(access_token=access_token),
             timeout=self.timeout,
@@ -258,7 +278,7 @@ class SupabaseAuthService:
         clean_email = (email or "").strip().lower()
         if "@" not in clean_email:
             raise AuthError("Enter a valid email address.")
-        resp = httpx.post(
+        resp = self._http().post(
             f"{self.url}/auth/v1/recover",
             headers=self._headers(),
             json={"email": clean_email},
@@ -273,7 +293,7 @@ class SupabaseAuthService:
         if not self.is_configured() or not access_token:
             return
         try:
-            httpx.post(
+            self._http().post(
                 f"{self.url}/auth/v1/logout",
                 headers=self._headers(access_token=access_token),
                 timeout=self.timeout,

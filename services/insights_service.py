@@ -56,10 +56,9 @@ class InsightsService:
         from datetime import timezone
 
         now = now_dt if now_dt is not None else datetime.now(timezone.utc)
-        history = HistoryService(db=self.db)
-        stats = history.get_statistics()
-
         all_sprints = self.db.select_rows("sprints", order_by="start_time", desc=False)
+        history = HistoryService(db=self.db)
+        stats = history.get_statistics(rows=all_sprints)
         sprints = [s for s in all_sprints if s["status"] in ("completed", "partial", "interrupted")]
         analyses = self.db.select_rows("task_analyses", columns="detected_blocker, raw_task")
 

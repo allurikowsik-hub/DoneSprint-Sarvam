@@ -18,46 +18,50 @@ st.set_page_config(
 from app.auth_ui import ensure_authenticated_session, render_auth_gate  # noqa: E402
 from app.navigation import render_sidebar  # noqa: E402
 from app.state import hydrate_workflow_on_start, init_session_state  # noqa: E402
-from app.ui import (  # noqa: E402
-    inject_styles,
-    render_action_center,
-    render_focus_sprint,
-    render_overview,
-    render_productivity_insights,
-    render_settings,
-    render_sprint_history,
-    render_task_analysis,
-)
+from services.workflow_manager import workflow_request_scope  # noqa: E402
 
 
 def main() -> None:
-    inject_styles()
-    init_session_state()
+    with workflow_request_scope():
+        from app.ui import inject_styles
 
-    session = ensure_authenticated_session()
-    if session is None:
-        render_auth_gate()
-        return
+        inject_styles()
+        init_session_state()
 
-    hydrate_workflow_on_start()
-    page = render_sidebar()
+        session = ensure_authenticated_session()
+        if session is None:
+            render_auth_gate()
+            return
 
-    block_msg = str(st.session_state.get("workflow_block_notice") or "").strip()
-    if block_msg:
-        st.warning(f"🔒 {block_msg}")
-        st.session_state["workflow_block_notice"] = ""
+        hydrate_workflow_on_start()
+        page = render_sidebar()
 
-    routes = {
-        "Overview": render_overview,
-        "Task Analysis": render_task_analysis,
-        "AI Action Center": render_action_center,
-        "Focus Sprint": render_focus_sprint,
-        "Sprint History": render_sprint_history,
-        "Productivity Insights": render_productivity_insights,
-        "Settings": render_settings,
-    }
-    renderer = routes.get(page, render_overview)
-    renderer()
+        block_msg = str(st.session_state.get("workflow_block_notice") or "").strip()
+        if block_msg:
+            st.warning(f"🔒 {block_msg}")
+            st.session_state["workflow_block_notice"] = ""
+
+        from app.ui import (
+            render_action_center,
+            render_focus_sprint,
+            render_overview,
+            render_productivity_insights,
+            render_settings,
+            render_sprint_history,
+            render_task_analysis,
+        )
+
+        routes = {
+            "Overview": render_overview,
+            "Task Analysis": render_task_analysis,
+            "AI Action Center": render_action_center,
+            "Focus Sprint": render_focus_sprint,
+            "Sprint History": render_sprint_history,
+            "Productivity Insights": render_productivity_insights,
+            "Settings": render_settings,
+        }
+        renderer = routes.get(page, render_overview)
+        renderer()
 
 
 if __name__ == "__main__":

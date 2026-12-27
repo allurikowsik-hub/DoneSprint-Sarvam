@@ -34,8 +34,7 @@ def render_sidebar() -> str:
     """Render workflow-enforced sidebar and return the validated active page key."""
     apply_pending_navigation()
     wf = WorkflowManager()
-    stage_infos = wf.get_stage_statuses()
-    active_task = wf.get_active_task(reconcile=True)
+    active_task, stage_infos = wf.get_snapshot(reconcile=True)
 
     current_page = st.session_state.get("current_page", "Overview")
     current_subtab = st.session_state.get("action_center_subtab", "plan")
@@ -83,8 +82,8 @@ def render_sidebar() -> str:
 
         # Active Sprint live indicator badge (only clickable when Focus Sprint is unlocked)
         active = st.session_state.get("active_sprint")
-        sprint_nav = wf.validate_navigation("focus_sprint")
         if active and not active.get("finalized"):
+            sprint_nav = wf.validate_navigation("focus_sprint", task=active_task)
             rem = compute_remaining_seconds(active)
             status = active.get("timer_status", "idle")
             dot_color = "#10B981" if status == "running" else "#F59E0B"

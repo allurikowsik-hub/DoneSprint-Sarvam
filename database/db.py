@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 import re
 import sqlite3
+import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -30,6 +31,55 @@ from services.auth_service import (
 BASE_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = BASE_DIR / "data" / "donesprint.db"
 SCHEMA_PATH = Path(__file__).resolve().parent / "schema.sql"
+
+_SQLITE_INIT_LOCK = threading.Lock()
+_INITIALIZED_SQLITE_PATHS: dict[Path, tuple[int, int]] = {}
+_SCHEMA_SQL_CACHE: Optional[str] = None
+_THREAD_LOCAL = threading.local()
+
+
+def _file_identity(path: Path) -> Optional[tuple[int, int]]:
+    try:
+        st = path.stat()
+        return (st.st_dev, st.st_ino)
+    except OSError:
+        return None
+
+
+def _load_schema_sql() -> str:
+    global _SCHEMA_SQL_CACHE
+    if _SCHEMA_SQL_CACHE is None:
+        _SCHEMA_SQL_CACHE = SCHEMA_PATH.read_text(encoding="utf-8")
+    return _SCHEMA_SQL_CACHE
+
+
+def _get_thread_conn_map() -> dict[Path, tuple[Optional[tuple[int, int]], sqlite3.Connection]]:
+    conns = getattr(_THREAD_LOCAL, "conns", None)
+    if conns is None:
+        conns = {}
+        _THREAD_LOCAL.conns = conns
+    return conns
+
+
+def close_sqlite_connections() -> None:
+    """Close reusable thread-local SQLite connections owned by the current thread."""
+    conns = getattr(_THREAD_LOCAL, "conns", None)
+    if not conns:
+        return
+    for _, conn in list(conns.values()):
+        try:
+            conn.close()
+        except Exception:
+            pass
+    conns.clear()
+
+
+def reset_db_caches_for_tests() -> None:
+    """Clear schema-init markers and current thread's pooled SQLite connections."""
+    close_sqlite_connections()
+    with _SQLITE_INIT_LOCK:
+        _INITIALIZED_SQLITE_PATHS.clear()
+
 
 USER_SCOPED_TABLES: tuple[str, ...] = (
     "task_analyses",
@@ -91,12 +141,33 @@ class Database:
         self._pinned_user_id = (user_id or "").strip() or None
         self._pinned_access_token = (access_token or "").strip() or None
         self._supabase = supabase_backend
-        # Tests explicitly passing db_path without user_id get an isolated test identity ONLY when
-        # auth is not required — or we require explicit user_id if passed.
         self._default_local_user = (default_local_user or "").strip() or None
+        self._resolved_db_path = self.db_path.resolve()
 
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        if self._supabase is None:
+        # Skip local SQLite directory creation & schema init completely when Supabase is active.
+        if not self._should_use_supabase_now():
+            self._ensure_sqlite_ready()
+
+    def _should_use_supabase_now(self) -> bool:
+        if self._supabase is not None:
+            return True
+        url, key = resolve_supabase_config()
+        if not (url and key):
+            return False
+        uid = self.user_id
+        tok = self.access_token
+        return bool(uid and tok)
+
+    def _ensure_sqlite_ready(self) -> None:
+        resolved = self._resolved_db_path
+        cur_id = _file_identity(resolved)
+        if cur_id is not None and _INITIALIZED_SQLITE_PATHS.get(resolved) == cur_id:
+            return
+        with _SQLITE_INIT_LOCK:
+            cur_id = _file_identity(resolved)
+            if cur_id is not None and _INITIALIZED_SQLITE_PATHS.get(resolved) == cur_id:
+                return
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
             self.init_schema()
 
     @property
@@ -129,9 +200,11 @@ class Database:
         if self._supabase is not None:
             return self._supabase
         url, key = resolve_supabase_config()
+        if not (url and key):
+            return None
         uid = self.user_id
         tok = self.access_token
-        if url and key and uid and tok:
+        if uid and tok:
             return SupabasePostgRESTBackend(
                 supabase_url=url,
                 publishable_key=key,
@@ -148,27 +221,72 @@ class Database:
             access_token=access_token,
         )
 
-    @contextmanager
-    def connect(self) -> Generator[sqlite3.Connection, None, None]:
+    def _get_sqlite_conn(self) -> sqlite3.Connection:
+        resolved = self._resolved_db_path
+        conns = _get_thread_conn_map()
+        cur_id = _file_identity(resolved)
+        cached = conns.get(resolved)
+        if cached is not None:
+            cached_id, conn = cached
+            if cached_id == cur_id:
+                try:
+                    # Lightweight liveness check only fails if closed externally
+                    if conn.in_transaction:
+                        conn.rollback()
+                    return conn
+                except sqlite3.ProgrammingError:
+                    pass
+            try:
+                conn.close()
+            except Exception:
+                pass
+            conns.pop(resolved, None)
+
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(self.db_path), timeout=15.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON;")
+        conn.execute("PRAGMA busy_timeout = 15000;")
+        new_id = _file_identity(resolved)
+        conns[resolved] = (new_id, conn)
+        return conn
+
+    @contextmanager
+    def connect(self) -> Generator[sqlite3.Connection, None, None]:
+        self._ensure_sqlite_ready()
+        conn = self._get_sqlite_conn()
         try:
             yield conn
             conn.commit()
         except Exception:
-            conn.rollback()
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
             raise
-        finally:
-            conn.close()
 
     def init_schema(self) -> None:
-        schema_sql = SCHEMA_PATH.read_text(encoding="utf-8")
-        with self.connect() as conn:
+        schema_sql = _load_schema_sql()
+        resolved = self._resolved_db_path
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = self._get_sqlite_conn()
+        try:
             conn.execute("PRAGMA journal_mode = WAL;")
             # Migrate legacy single-user tables BEFORE schema.sql creates indexes on `user_id`
             self._migrate_legacy_sqlite_tables(conn)
             conn.executescript(schema_sql)
+            conn.execute("PRAGMA foreign_keys = ON;")
+            conn.commit()
+        except Exception:
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
+            raise
+        cur_id = _file_identity(resolved)
+        if cur_id is not None:
+            _INITIALIZED_SQLITE_PATHS[resolved] = cur_id
+            _get_thread_conn_map()[resolved] = (cur_id, conn)
 
     def _migrate_legacy_sqlite_tables(self, conn: sqlite3.Connection) -> None:
         """Safely migrate pre-Phase-2 SQLite tables without assigning legacy rows to any real user."""
@@ -548,6 +666,23 @@ class Database:
             return default
         row = self.select_one("user_settings", filters={"key": key}, columns="value")
         return row["value"] if row else default
+
+    def get_settings_many(self, keys: Iterable[str]) -> dict[str, Optional[str]]:
+        """Fetch multiple user_settings keys in a single scoped DB query."""
+        key_list = [str(k) for k in keys if str(k)]
+        result: dict[str, Optional[str]] = {k: None for k in key_list}
+        if not key_list or not self.user_id:
+            return result
+        rows = self.select_rows(
+            "user_settings",
+            in_filters={"key": key_list},
+            columns="key,value",
+        )
+        for row in rows:
+            k = str(row.get("key") or "")
+            if k in result:
+                result[k] = row.get("value")
+        return result
 
     def set_setting(self, key: str, value: str) -> None:
         now = utc_now_iso()

@@ -254,11 +254,11 @@ def test_mic_button_starts_and_stops_recording_and_preserves_workflow(tmp_path, 
     btns["ov_mic_btn"].click().run(timeout=20)
     assert at.session_state["ov_recording"] is True
     md_text = "\n".join(m.value for m in at.markdown)
-    assert "Recording active" in md_text
+    assert "Voice recorder ready" in md_text
 
     # Clicking again stops recording cleanly
     btns2 = {b.key: b for b in at.button}
-    assert "Stop" in btns2["ov_mic_btn"].label
+    assert "Cancel" in btns2["ov_mic_btn"].label
     btns2["ov_mic_btn"].click().run(timeout=20)
     assert at.session_state["ov_recording"] is False
 

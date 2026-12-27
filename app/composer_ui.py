@@ -89,8 +89,10 @@ def transcribe_composer_audio(
         )
         return True, transcript
     except (SpeechValidationError, SarvamServiceError, Exception) as exc:
+        _LOGGER.exception("Voice transcription failed (%s)", type(exc).__name__)
         friendly = sanitize_error_for_user(exc, context="voice")
         st.session_state[f"{key_prefix}_voice_error"] = friendly
+        st.session_state[f"{key_prefix}_voice_notice"] = ""
         st.session_state[f"{key_prefix}_recording"] = False
         return False, friendly
 
@@ -198,7 +200,7 @@ def render_task_composer(
         if is_recording:
             st.markdown(
                 '<div class="ds-rec-indicator"><span class="ds-rec-dot"></span> '
-                "Recording active — speak clearly (up to 30s), then press stop to transcribe</div>",
+                "Voice recorder ready — press the mic below to record (up to 30s), then press its Stop square to transcribe.</div>",
                 unsafe_allow_html=True,
             )
             try:
@@ -334,10 +336,12 @@ def render_task_composer(
                     )
                 st.rerun()
 
-        mic_label = "⏹ Stop" if is_recording else "🎙 Speak"
-        mic_help = "Stop recording" if is_recording else "Speak your task using your microphone"
+        mic_label = "✕ Cancel" if is_recording else "🎙 Speak"
+        mic_help = "Close voice recorder without transcribing" if is_recording else "Speak your task using your microphone"
         if mic_col.button(mic_label, key=f"{key_prefix}_mic_btn", help=mic_help, use_container_width=True):
             st.session_state[rec_key] = not is_recording
+            if not is_recording:
+                st.session_state.pop(f"{key_prefix}_last_audio_hash", None)
             st.session_state[f"{key_prefix}_voice_error"] = ""
             st.session_state[f"{key_prefix}_voice_notice"] = ""
             st.rerun()

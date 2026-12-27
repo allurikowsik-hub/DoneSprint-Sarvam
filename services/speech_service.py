@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import logging
 import time
 import wave
 from pathlib import Path
@@ -28,6 +29,8 @@ from services.sarvam_client import (
     SarvamServiceError,
     get_sarvam_client,
 )
+
+_LOGGER = logging.getLogger("donesprint.speech")
 
 DEFAULT_SPEECH_MODEL = "saaras:v4"
 MAX_AUDIO_BYTES = 15 * 1024 * 1024  # 15 MB safety ceiling
@@ -282,20 +285,23 @@ class SpeechService:
 
             interaction_id: Optional[int] = None
             if save_metadata:
-                interaction_id = self._save_interaction(
-                    model=model,
-                    mode=clean_mode,
-                    language_code=str(detected_lang or clean_lang),
-                    language_probability=lang_prob_float,
-                    transcript=transcript,
-                    audio_filename=safe_name,
-                    audio_duration_sec=duration_sec,
-                    file_size_bytes=len(audio_bytes),
-                    request_id=str(request_id) if request_id else None,
-                    latency_ms=latency_ms,
-                    status="success",
-                    error_message=None,
-                )
+                try:
+                    interaction_id = self._save_interaction(
+                        model=model,
+                        mode=clean_mode,
+                        language_code=str(detected_lang or clean_lang),
+                        language_probability=lang_prob_float,
+                        transcript=transcript,
+                        audio_filename=safe_name,
+                        audio_duration_sec=duration_sec,
+                        file_size_bytes=len(audio_bytes),
+                        request_id=str(request_id) if request_id else None,
+                        latency_ms=latency_ms,
+                        status="success",
+                        error_message=None,
+                    )
+                except Exception:
+                    _LOGGER.exception("Failed to persist successful STT interaction metadata")
 
             self.ai.record_usage(
                 feature="speech_to_text",

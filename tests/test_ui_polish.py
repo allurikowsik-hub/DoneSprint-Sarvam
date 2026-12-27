@@ -437,3 +437,60 @@ def test_milestone22_workflow_gates_remain_strict_after_ui_polish(tmp_path, monk
     assert wf.validate_navigation("action_center").allowed is False
     wf.confirm_analysis()
     assert wf.validate_navigation("action_center").allowed is True
+
+
+def test_composer_voice_and_example_apply_without_widget_state_exception(tmp_path, monkeypatch):
+    """Real AppTest lifecycle: text_area instantiates BEFORE audio_input and example buttons."""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    import app.composer_ui as composer_mod
+    from services.speech_service import SpeechService
+
+    _, sess = _setup_isolated_env(tmp_path, monkeypatch)
+
+    repo_root = Path(__file__).resolve().parent.parent
+
+    # 1. Voice transcription applied cleanly across rerun with instantiated st.text_area
+    at = AppTest.from_file(str(repo_root / "app.py"), default_timeout=20)
+    at.session_state["auth_session"] = sess.model_dump()
+    at.session_state["auth_user_id"] = sess.user_id
+    at.session_state["current_page"] = "Overview"
+    at.session_state["ov_recording"] = True
+
+    fake_wav = _make_wav_bytes(1.0)
+    fake_res = SimpleNamespace(transcript="Finish my Python backend assignment today")
+
+    with (
+        patch.object(composer_mod.st, "audio_input", return_value=fake_wav),
+        patch.object(SpeechService, "transcribe_audio_bytes", return_value=fake_res),
+    ):
+        at.run()
+
+    assert not at.exception
+    assert not at.error
+    assert at.session_state["ov_recording"] is False
+    assert at.session_state["ov_voice_error"] == ""
+    assert any(ta.value == "Finish my Python backend assignment today" for ta in at.text_area)
+
+    # 2. Example chip click also stages text cleanly without StreamlitAPIException
+    at2 = AppTest.from_file(str(repo_root / "app.py"), default_timeout=20)
+    at2.session_state["auth_session"] = sess.model_dump()
+    at2.session_state["auth_user_id"] = sess.user_id
+    at2.session_state["current_page"] = "Overview"
+    at2.run()
+    ex_btn = next(b for b in at2.button if b.key == "ov_ex_0")
+    ex_btn.click().run()
+    assert not at2.exception
+    assert not at2.error
+    assert any(len(ta.value.strip()) > 10 for ta in at2.text_area)
+
+
+def test_presenter_distinguishes_widget_exception_from_voice_error():
+    msg = sanitize_error_for_user(
+        Exception("StreamlitAPIException: st.session_state.ov_workspace_task_input cannot be modified after the widget with key ov_workspace_task_input is instantiated."),
+        context="voice",
+    )
+    assert "speak clearly" not in msg.lower()
+    assert "input field" in msg.lower()
+

@@ -311,6 +311,7 @@ def render_execution_workspace(
             wf.start_new_task()
             for k in (
                 "ov_task_input_draft",
+                "ov_pending_task_text",
                 "ov_workspace_task_input",
                 "task_input_draft",
                 "task_context_draft",

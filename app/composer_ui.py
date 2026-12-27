@@ -49,6 +49,7 @@ def transcribe_composer_audio(
     text_key: str = "ov_workspace_task_input",
     key_prefix: str = "ov",
     speech_service: Optional[SpeechService] = None,
+    apply_pending_only: bool = False,
 ) -> tuple[bool, str]:
     """Transcribe recorded audio and place editable text into the composer."""
     if not audio_bytes:
@@ -73,7 +74,11 @@ def transcribe_composer_audio(
 
         existing = str(st.session_state.get(text_key, "") or "").strip()
         updated = transcript if not existing else f"{existing} {transcript}"
-        st.session_state[text_key] = updated
+        if apply_pending_only:
+            # Widget `text_key` is already instantiated in this run; apply on next rerun before st.text_area.
+            st.session_state[f"{key_prefix}_pending_task_text"] = updated
+        else:
+            st.session_state[text_key] = updated
         st.session_state["ov_task_input_draft"] = updated
         st.session_state["task_input_draft"] = updated
         st.session_state[f"{key_prefix}_intake_source"] = "voice"
@@ -166,8 +171,12 @@ def render_task_composer(
     if uploader_ver_key not in st.session_state:
         st.session_state[uploader_ver_key] = 0
 
-    # Sync seed text only before instantiating text_area
-    if text_key not in st.session_state:
+    pending_text_key = f"{key_prefix}_pending_task_text"
+
+    # Apply staged transcript/document/example text BEFORE instantiating st.text_area
+    if pending_text_key in st.session_state:
+        st.session_state[text_key] = str(st.session_state.pop(pending_text_key) or "")
+    elif text_key not in st.session_state:
         seed = st.session_state.get("ov_task_input_draft") or st.session_state.get("task_input_draft", "")
         st.session_state[text_key] = str(seed or "")
 
@@ -210,6 +219,7 @@ def render_task_composer(
                                 mime_type=mime,
                                 text_key=text_key,
                                 key_prefix=key_prefix,
+                                apply_pending_only=True,
                             )
                         if ok:
                             st.rerun()
@@ -277,7 +287,7 @@ def render_task_composer(
                     key=f"{key_prefix}_use_doc_prompt_btn",
                     use_container_width=False,
                 ):
-                    st.session_state[text_key] = suggested_prompt
+                    st.session_state[pending_text_key] = suggested_prompt
                     st.session_state["ov_task_input_draft"] = suggested_prompt
                     st.session_state["task_input_draft"] = suggested_prompt
                     st.session_state[f"{key_prefix}_intake_source"] = "document"
@@ -353,7 +363,7 @@ def render_task_composer(
         for idx, ex in enumerate(examples):
             short_lbl = ex if len(ex) <= 34 else ex[:33] + "…"
             if ex_cols[idx].button(short_lbl, key=f"{key_prefix}_ex_{idx}", use_container_width=True, help=ex):
-                st.session_state[text_key] = ex
+                st.session_state[pending_text_key] = ex
                 st.session_state["ov_task_input_draft"] = ex
                 st.session_state["task_input_draft"] = ex
                 st.session_state[f"{key_prefix}_intake_source"] = "example"

@@ -304,6 +304,9 @@ def sanitize_error_for_user(
     if "30" in lower and ("second" in lower or "limit" in lower or "audio" in context.lower()):
         return "That recording was too long or couldn't be processed. Please keep voice recordings under 30 seconds and try again."
 
+    if "cannot be modified after the widget" in lower or "streamlitapiexception" in lower:
+        return "We couldn't update the input field right now. Please try again."
+
     if any(tok in lower for tok in ("mic", "audio", "speech", "saaras")) or context == "voice":
         return "We couldn't transcribe that voice recording. Please speak clearly and try again, or type your task instead."
 
